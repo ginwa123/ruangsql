@@ -16,6 +16,8 @@ pub const test_runner = @import("test_runner.zig");
 // Generic database abstraction (currently a thin alias for Sqlite.zig; kept as a stable seam so consumers can swap implementations later).
 pub const database = @import("database.zig");
 
+pub const otel = @import("otel.zig");
+
 test {
     @import("std").testing.refAllDecls(@This());
 }

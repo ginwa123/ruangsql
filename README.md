@@ -158,3 +158,28 @@ ceiling and no suppression comment:
 
 CI runs the same gate as the `zginlint` job, so a comment block over the
 ceiling fails the build instead of drifting back in.
+
+## OpenTelemetry (optional)
+
+`-Dotel=true` compiles the OpenTelemetry C++ shim and reports spans for
+`exec`, `query` and `queryRow`. Without the flag nothing is compiled and the
+whole seam is a no-op.
+
+Consumers call the seam, they never write a C++ binding themselves:
+
+```zig
+const databases = @import("databases");
+databases.otel.init("my-service", "http://tempo.monitoring.svc:4318/v1/traces");
+defer databases.otel.shutdown();
+```
+
+The opentelemetry-cpp headers and libraries are supplied by the consumer:
+
+```sh
+zig build -Dotel=true \
+  -Dotel-include=$OTEL/include -Dotel-lib=$OTEL/lib \
+  -Dotel-libs=opentelemetry_exporter_otlp_http,opentelemetry_exporter_otlp_http_client,opentelemetry_otlp_recordable,opentelemetry_proto,opentelemetry_http_client_curl,curl
+```
+
+The shim exports OTLP/HTTP when the opentelemetry-cpp build ships the OTLP HTTP
+exporter; with a core-only build, spans are created but not exported.

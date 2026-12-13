@@ -206,6 +206,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const enable_otel = b.option(bool, "otel", "Compile the OpenTelemetry C++ tracing shim") orelse false;
+    const otel_include = b.option([]const u8, "otel-include", "Include path for opentelemetry-cpp");
+    const otel_lib = b.option([]const u8, "otel-lib", "Library path for opentelemetry-cpp");
+
     // Universal: libc is required by every sqlite3 binding + cimport.
     mod.linkSystemLibrary("c", .{});
     mod.link_libc = true;
@@ -213,7 +217,29 @@ pub fn build(b: *std.Build) void {
     // `build_options.enable_postgres` is read at comptime, so the unchosen branch is dropped before `@cImport` — sqlite-only builds need no libpq headers.
     const build_options = b.addOptions();
     build_options.addOption(bool, "enable_postgres", enable_postgres);
+    build_options.addOption(bool, "enable_otel", enable_otel);
     mod.addOptions("build_options", build_options);
+
+    if (enable_otel) {
+        mod.addCSourceFile(.{ .file = b.path("src/otel_shim.cpp"), .flags = &.{"-std=c++17"} });
+        mod.link_libcpp = true;
+        if (otel_include) |path| mod.addIncludePath(.{ .cwd_relative = path });
+        if (otel_lib) |path| mod.addLibraryPath(.{ .cwd_relative = path });
+        for ([_][]const u8{
+            "opentelemetry_trace",
+            "opentelemetry_common",
+            "opentelemetry_resources",
+            "opentelemetry_version",
+        }) |lib| mod.linkSystemLibrary(lib, .{});
+        // An OTLP-enabled opentelemetry-cpp needs its exporter libs via -Dotel-libs.
+        if (b.option([]const u8, "otel-libs", "Extra opentelemetry-cpp system libraries (comma separated)")) |extra| {
+            var it = std.mem.splitScalar(u8, extra, ',');
+            while (it.next()) |lib| {
+                const trimmed = std.mem.trim(u8, lib, " \t");
+                if (trimmed.len > 0) mod.linkSystemLibrary(trimmed, .{});
+            }
+        }
+    }
 
     // Probe the host: usable system libs are linked directly, otherwise fall back to the vendored amalgamation, which works on any host with a C compiler.
     const sys = if (force_vendor) SystemLibs{
@@ -376,7 +402,7 @@ pub fn build(b: *std.Build) void {
     // ---- size: no .zig file over 3000 lines; POSIX sh, so an opt-in step ----
     const lines_check = b.step("lines:check", "Fail if any .zig file exceeds 3000 lines");
     const run_lines_check = b.addSystemCommand(&.{
-        "sh", "-c",
+        "sh",                                                                                                                                                      "-c",
         "find src bench -name '*.zig' -exec wc -l {} + | awk '$1 > 3000 && $2 != \"total\" { print $2 \": \" $1 \" lines (max 3000)\"; bad=1 } END { exit bad }'",
     });
     run_lines_check.has_side_effects = true;
