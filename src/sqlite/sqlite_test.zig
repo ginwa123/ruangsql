@@ -1,5 +1,4 @@
-//! Behavioral tests for `Sqlite.zig`: in-memory `:memory:` DB per test via `setupDb()`; covers init/exec/query/queryRow/changes/deinit, tx + savepoints, error variants.
-//! A tx holds the backend mutex for its whole lifetime — never call `db.exec`/`db.query` inside one (`std.Io.Mutex` is not reentrant), and never issue raw BEGIN/COMMIT: use `db.begin()` / `tx.*`.
+//! Behavioral tests for `Sqlite.zig`: in-memory `:memory:` DB per test via `setupDb()`; covers init/exec/query/queryRow/changes/deinit, tx + savepoints.
 
 const std = @import("std");
 const testing = std.testing;
@@ -10,15 +9,13 @@ const SqliteBackend = sqlite_mod.SqliteBackend;
 
 // ─── Test helpers ─────────────────────────────────────────────────────────
 
-/// Context returned by `setupDb`, as a named type so every scope sees the same
-/// type — two anonymous structs would be distinct types in Zig 0.16.
+/// Context returned by `setupDb`, as a named type so every scope sees the same type — two anonymous structs would be distinct types in Zig 0.16.
 const DbCtx = struct {
     db: SqliteBackend,
     threaded: std.Io.Threaded,
 };
 
-/// Open a fresh in-memory sqlite DB plus the Io runtime that owns its event
-/// loop; the caller MUST `teardown()` the returned value.
+/// Open a fresh in-memory sqlite DB plus the Io runtime that owns its event loop; the caller MUST `teardown()` the returned value.
 fn setupDb() !DbCtx {
     const alloc = testing.allocator;
     var threaded = std.Io.Threaded.init(alloc, .{});
@@ -37,8 +34,7 @@ fn teardown(ctx: *DbCtx) void {
     ctx.threaded.deinit();
 }
 
-/// Run a single-column SELECT and return a duplicated copy of the first
-/// row's first column. Returns null when the query produces no rows.
+/// Run a single-column SELECT and return a duplicated copy of the first row's first column.
 fn scalarText(alloc: std.mem.Allocator, db: *SqliteBackend, sql: []const u8, args: []const []const u8) !?[]u8 {
     var q = try db.query(alloc, sql, args);
     defer q.deinit();
@@ -50,8 +46,7 @@ fn scalarText(alloc: std.mem.Allocator, db: *SqliteBackend, sql: []const u8, arg
     return null;
 }
 
-/// Return every row's first column as owned slices; the caller frees the outer
-/// slice and each inner slice via `freeAll`.
+/// Return every row's first column as owned slices; the caller frees the outer slice and each inner slice via `freeAll`.
 fn allScalarText(alloc: std.mem.Allocator, db: *SqliteBackend, sql: []const u8, args: []const []const u8) ![]const []u8 {
     var q = try db.query(alloc, sql, args);
     defer q.deinit();
@@ -74,8 +69,7 @@ fn freeAll(alloc: std.mem.Allocator, items: []const []u8) void {
     alloc.free(items);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 1: Lifecycle
+// ═══════════════════════════════════════════════════════════════════════════ Group 1: Lifecycle
 
 test "init :memory: opens successfully and is queryable" {
     const alloc = testing.allocator;
@@ -85,8 +79,7 @@ test "init :memory: opens successfully and is queryable" {
     // PRAGMA confirms the connection is live.
     const mode = (try scalarText(alloc, &ctx.db, "PRAGMA journal_mode", &.{})) orelse unreachable;
     defer alloc.free(mode);
-    // In-memory DBs always report "memory" as their journal mode
-    // (WAL is ignored for in-memory).
+    // In-memory DBs always report "memory" as their journal mode (WAL is ignored for in-memory).
     try testing.expectEqualStrings("memory", mode);
 }
 
@@ -101,8 +94,7 @@ test "init on bad path (non-existent dir) returns DatabaseNotFound" {
     var db: SqliteBackend = .{};
     defer db.deinit();
 
-    // /nonexistent-root/nope/nope.db: the parent dirs don't exist, so
-    // sqlite3_open returns SQLITE_CANTOPEN, which the wrapper maps to DatabaseNotFound.
+    // /nonexistent-root/nope/nope.db: the parent dirs don't exist, so sqlite3_open returns SQLITE_CANTOPEN, which the wrapper maps to DatabaseNotFound.
     const result = db.init(io, "/nonexistent-root-1234567890/nope/nope.db");
     try testing.expectError(sqlite_mod.Error.DatabaseNotFound, result);
 }
@@ -117,11 +109,9 @@ test "init on a directory path returns an error" {
     var db: SqliteBackend = .{};
     defer db.deinit();
 
-    // /tmp is always a directory. Open-as-db returns SQLITE_CANTOPEN
-    // (cannot open as database file).
+    // /tmp is always a directory.
     const result = db.init(io, "/tmp");
-    // Both DatabaseNotFound and OpenFailed are valid for "can't open the file as
-    // a database" — the contract is only that some error is returned.
+    // Both DatabaseNotFound and OpenFailed are valid for "can't open the file as a database" — the contract is only that some error is returned.
     try testing.expect(result == sqlite_mod.Error.DatabaseNotFound or result == sqlite_mod.Error.OpenFailed);
 }
 
@@ -149,8 +139,7 @@ test "init on file-backed path creates the file" {
     if (builtin.os.tag == .windows) return;
     const alloc = testing.allocator;
 
-    // A static literal is sentinel-terminated, matching `init`'s `[:0]const u8`;
-    // `defer deleteFile` keeps later runs starting fresh.
+    // A static literal is sentinel-terminated, matching `init`'s `[:0]const u8`; `defer deleteFile` keeps later runs starting fresh.
     const path = "/tmp/ruangsql_sqlite_test_create.db";
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
@@ -161,8 +150,7 @@ test "init on file-backed path creates the file" {
     defer db.deinit();
     try db.init(io, path);
 
-    // File should now exist. Zig 0.16's `Dir.statFile` takes an `io`
-    // parameter (the Io-aware API).
+    // File should now exist.
     const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch |err| {
         std.debug.print("expected file at {s} but statFile failed: {s}\n", .{ path, @errorName(err) });
         return err;
@@ -170,8 +158,7 @@ test "init on file-backed path creates the file" {
     try testing.expect(stat.kind == .file);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 2: exec
+// ═══════════════════════════════════════════════════════════════════════════ Group 2: exec
 
 test "exec CREATE TABLE works" {
     var ctx = try setupDb();
@@ -288,8 +275,7 @@ test "exec INSERT with single quotes in arg is escaped safely (no SQL injection)
 }
 
 test "exec with empty SQL is a successful no-op" {
-    // An empty SQL string is a successful no-op, not a syntax error — SQLite's
-    // documented behavior, preserved by the wrapper (prepare_v2 returns OK).
+    // An empty SQL string is a successful no-op, not a syntax error — SQLite's documented behavior, preserved by the wrapper (prepare_v2 returns OK).
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -308,8 +294,7 @@ test "exec with malformed SQL returns PrepareFailed" {
 }
 
 test "exec with too few args binds NULL for missing placeholders" {
-    // A `?` with no bound parameter defaults to NULL at step() time, so "too few
-    // args" succeeds on a nullable column; BindFailed needs too MANY args.
+    // A `?` with no bound parameter defaults to NULL at step() time, so "too few args" succeeds on a nullable column; BindFailed needs too MANY args.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -378,8 +363,7 @@ test "exec on UNIQUE violation returns ExecuteFailed" {
 }
 
 test "exec on duplicate CREATE TABLE returns PrepareFailed" {
-    // A duplicate CREATE TABLE fails at prepare_v2 time because the table already
-    // exists, so it surfaces as PrepareFailed, not ExecuteFailed (a step() error).
+    // A duplicate CREATE TABLE fails at prepare_v2 time because the table already exists, so it surfaces as PrepareFailed, not ExecuteFailed (a step().
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -445,8 +429,7 @@ test "exec of multi-statement SQL only runs the first (sqlite3_prepare_v2 semant
     defer teardown(&ctx);
     const alloc = testing.allocator;
 
-    // Only the first statement of multi-statement SQL is prepared and executed;
-    // the rest are silently ignored (sqlite3_prepare_v2 semantics).
+    // Only the first statement of multi-statement SQL is prepared and executed; the rest are silently ignored (sqlite3_prepare_v2 semantics).
     try ctx.db.exec(alloc,
         \\CREATE TABLE foo (id INTEGER PRIMARY KEY);
         \\SELECT 1;
@@ -457,8 +440,7 @@ test "exec of multi-statement SQL only runs the first (sqlite3_prepare_v2 semant
     try testing.expectEqualStrings("1", cnt);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 3: queryRow
+// ═══════════════════════════════════════════════════════════════════════════ Group 3: queryRow
 
 test "queryRow returns the single matching row" {
     var ctx = try setupDb();
@@ -567,8 +549,7 @@ test "queryRow on closed/uninitialized db returns DatabaseNotFound" {
     try testing.expectError(sqlite_mod.Error.DatabaseNotFound, result);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 4: query (multi-row iterator)
+// ═══════════════════════════════════════════════════════════════════════════ Group 4: query (multi-row iterator)
 
 test "query with no rows returns iterator that yields null" {
     var ctx = try setupDb();
@@ -596,8 +577,7 @@ test "query iterates all rows" {
     try ctx.db.exec(alloc,
         "INSERT INTO foo (id, n) VALUES ('a', 1), ('b', 2), ('c', 3)", &.{});
 
-    // Iterate inline (no allScalarText helper) — keeps the test
-    // hermetic and easy to debug if it leaks.
+    // Iterate inline (no allScalarText helper) — keeps the test hermetic and easy to debug if it leaks.
     var q = try ctx.db.query(alloc, "SELECT id FROM foo ORDER BY n", &.{});
     defer q.deinit();
 
@@ -669,8 +649,7 @@ test "query with many columns (5+) reads all of them" {
 }
 
 test "Rows.next() after DONE returns null (defensive against SQLITE_MISUSE)" {
-    // step() on a statement that already returned DONE triggers SQLITE_MISUSE;
-    // the wrapper treats that as DONE and returns null, so over-stepping is safe.
+    // step() on a statement that already returned DONE triggers SQLITE_MISUSE; the wrapper treats that as DONE and returns null, so over-stepping is safe.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -715,8 +694,7 @@ test "Rows.deinit is safe to call after partial iteration" {
 }
 
 test "Row.deinit is safe with zero columns (0-column row)" {
-    // SQLite's `SELECT 1 WHERE 0` yields 1 column and 0 rows; this test is the
-    // inverse — several columns, all NULL, so each value has length 0.
+    // SQLite's `SELECT 1 WHERE 0` yields 1 column and 0 rows; this test is the inverse — several columns, all NULL, so each value has length 0.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -741,8 +719,7 @@ test "query iterates many rows (100) without leaks" {
 
     try ctx.db.exec(alloc,
         "CREATE TABLE foo (n INTEGER PRIMARY KEY, s TEXT)", &.{});
-    // Insert 100 rows. We free each formatted id immediately after
-    // the INSERT (the database copies the bytes via SQLITE_TRANSIENT).
+    // Insert 100 rows.
     var i: i64 = 0;
     while (i < 100) : (i += 1) {
         const id = try std.fmt.allocPrint(alloc, "{d}", .{i});
@@ -763,8 +740,7 @@ test "query iterates many rows (100) without leaks" {
     try testing.expectEqual(@as(usize, 100), count);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 5: changes()
+// ═══════════════════════════════════════════════════════════════════════════ Group 5: changes()
 
 test "changes() reflects INSERT (1)" {
     var ctx = try setupDb();
@@ -841,8 +817,7 @@ test "changes() called before init returns 0 (not a crash)" {
     try testing.expectEqual(@as(i64, 0), db.changes());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 6: Error variant contract
+// ═══════════════════════════════════════════════════════════════════════════ Group 6: Error variant contract
 
 test "exec before init returns DatabaseNotFound" {
     var db: SqliteBackend = .{};
@@ -860,8 +835,7 @@ test "query before init returns DatabaseNotFound" {
     try testing.expectError(sqlite_mod.Error.DatabaseNotFound, result);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 7: Transaction (tx commit/rollback via API — never raw BEGIN/COMMIT)
+// ═══════════════════════════════════════════════════════════════════════════ Group 7: Transaction (tx commit/rollback via API — never raw BEGIN/COMMIT)
 
 test "tx commit commits inserts" {
     var ctx = try setupDb();
@@ -903,8 +877,7 @@ test "tx rollback undoes inserts" {
     try testing.expectEqualStrings("0", cnt);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 8: SQLite-specific features
+// ═══════════════════════════════════════════════════════════════════════════ Group 8: SQLite-specific features
 
 test "PRAGMA user_version round-trips through exec/queryRow" {
     var ctx = try setupDb();
@@ -967,8 +940,7 @@ test "exec with the same prepared statement pattern across calls works" {
 }
 
 test "exec with binary-safe binding (no NUL terminator in arg)" {
-    // `bind_text` takes an explicit length and needs no NUL terminator: the bound
-    // bytes are copied verbatim, NUL-free.
+    // `bind_text` takes an explicit length and needs no NUL terminator: the bound bytes are copied verbatim, NUL-free.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -993,8 +965,7 @@ test "exec with binary-safe binding (no NUL terminator in arg)" {
     try testing.expectEqual(@as(usize, 100), row.values[0].len);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 9: Transaction struct (begin / tx.exec / commit / rollback)
+// ═══════════════════════════════════════════════════════════════════════════ Group 9: Transaction struct (begin / tx.exec / commit / rollback)
 
 test "begin returns a Transaction and commit persists writes" {
     var ctx = try setupDb();
@@ -1030,8 +1001,7 @@ test "rollback after commit returns TransactionClosed (single-use enforcement)" 
     try tx.exec(alloc, "INSERT INTO foo VALUES ('a')", &.{});
     try tx.commit();
 
-    // After commit the tx is single-use: rollback returns TransactionClosed rather
-    // than a silent no-op, because commit released the mutex that rollback needs.
+    // After commit the tx is single-use: rollback returns TransactionClosed rather than a silent no-op, because commit released the mutex that rollback.
     const result = tx.rollback();
     try testing.expectError(sqlite_mod.Error.TransactionClosed, result);
 
@@ -1127,8 +1097,7 @@ test "read-modify-write pattern is atomic across tx" {
     , &.{});
     try ctx.db.exec(alloc, "INSERT INTO counter VALUES (1, 0)", &.{});
 
-    // Read-modify-write: inside a tx the read and the write are atomic with respect
-    // to other writers.
+    // Read-modify-write: inside a tx the read and the write are atomic with respect to other writers.
     {
         var tx = try ctx.db.begin();
         defer tx.rollback() catch {};
@@ -1304,8 +1273,7 @@ test "nested savepoints (depth 2 -> 3) commit and rollback correctly" {
 }
 
 test "backend.deinit() while tx is open: tx.commit returns DatabaseNotFound" {
-    // Use-after-free guard: `deinit()` nulls `self.db`, so committing a tx whose
-    // backend was closed mid-flight returns DatabaseNotFound instead of dereferencing it.
+    // Use-after-free guard: `deinit()` nulls `self.db`, so committing a tx whose backend was closed mid-flight returns DatabaseNotFound instead of.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -1316,8 +1284,7 @@ test "backend.deinit() while tx is open: tx.commit returns DatabaseNotFound" {
     var tx = try ctx.db.begin();
     try tx.exec(alloc, "INSERT INTO foo VALUES ('a')", &.{});
 
-    // Close the backend while tx is still in flight. The mutex is
-    // held by the tx; commit() must release it AND return DatabaseNotFound.
+    // Close the backend while tx is still in flight.
     ctx.db.deinit();
     const result = tx.commit();
     try testing.expectError(sqlite_mod.Error.DatabaseNotFound, result);
@@ -1341,8 +1308,7 @@ test "backend.deinit() while tx is open: tx.rollback returns DatabaseNotFound" {
 }
 
 test "tx.commit after commit returns TransactionClosed (single-use enforcement)" {
-    // After a successful commit the tx is single-use and any further call returns
-    // TransactionClosed — the mutex is gone, so a tx.* call would race writers.
+    // After a successful commit the tx is single-use and any further call returns TransactionClosed — the mutex is gone, so a tx.* call would race writers.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -1366,8 +1332,7 @@ test "tx.commit after commit returns TransactionClosed (single-use enforcement)"
 }
 
 test "defer tx.rollback() catch |err| switch (TransactionClosed => {}) is the safe idiom" {
-    // The point of defer-rollback: if commit() already ran, the deferred rollback
-    // returns TransactionClosed and is swallowed; otherwise it does the rollback.
+    // The point of defer-rollback: if commit() already ran, the deferred rollback returns TransactionClosed and is swallowed; otherwise it does the.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -1377,8 +1342,7 @@ test "defer tx.rollback() catch |err| switch (TransactionClosed => {}) is the sa
 
     {
         var tx = try ctx.db.begin();
-        // Zig 0.16 forbids `return` from a `defer`, so this deferred rollback must
-        // swallow every error; the only one possible here is TransactionClosed.
+        // Zig 0.16 forbids `return` from a `defer`, so this deferred rollback must swallow every error; the only one possible here is TransactionClosed.
         defer tx.rollback() catch {};
         try tx.exec(alloc, "INSERT INTO foo VALUES ('a')", &.{});
         try tx.commit();
@@ -1390,8 +1354,7 @@ test "defer tx.rollback() catch |err| switch (TransactionClosed => {}) is the sa
     try testing.expectEqualStrings("1", cnt);
 }
 test "integration: atomic INSERT-then-UPDATE (mirrors insert_llm_histories pattern)" {
-    // The canonical tx use case: INSERT a row referencing a parent, then UPDATE the
-    // parent in the same tx — a crash between them would leave its metadata stale.
+    // The canonical tx use case: INSERT a row referencing a parent, then UPDATE the parent in the same tx — a crash between them would leave its metadata.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -1438,8 +1401,7 @@ test "integration: atomic INSERT-then-UPDATE (mirrors insert_llm_histories patte
 }
 
 test "integration: rollback of partial multi-statement leaves DB unchanged" {
-    // Force a failure mid-tx by violating a UNIQUE constraint. Verify
-    // the preceding INSERT was rolled back too — not just the failing one.
+    // Force a failure mid-tx by violating a UNIQUE constraint.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -1498,8 +1460,7 @@ test "commitOrRollback after explicit commit is a silent no-op (not TransactionC
     try tx.exec(alloc, "INSERT INTO foo VALUES ('a')", &.{});
     try tx.commit();
 
-    // commitOrRollback on an already-committed tx must succeed silently, NOT return
-    // TransactionClosed — returning it would defeat the whole defer idiom.
+    // commitOrRollback on an already-committed tx must succeed silently, NOT return TransactionClosed — returning it would defeat the whole defer idiom.
     try tx.commitOrRollback();
 
     const cnt = (try scalarText(alloc, &ctx.db,
@@ -1520,8 +1481,7 @@ test "commitOrRollback after explicit rollback is a silent no-op" {
     try tx.exec(alloc, "INSERT INTO foo VALUES ('a')", &.{});
     try tx.rollback();
 
-    // Same intent: commitOrRollback on an already-rolled-back tx
-    // must succeed silently.
+    // Same intent: commitOrRollback on an already-rolled-back tx must succeed silently.
     try tx.commitOrRollback();
 
     const cnt = (try scalarText(alloc, &ctx.db,
@@ -1531,8 +1491,7 @@ test "commitOrRollback after explicit rollback is a silent no-op" {
 }
 
 test "commitOrRollback inside a savepoint commits the savepoint (not the outer tx)" {
-    // In a savepoint, commitOrRollback issues RELEASE sp_<n> (the savepoint's commit),
-    // not COMMIT — and the outer tx is still alive afterwards.
+    // In a savepoint, commitOrRollback issues RELEASE sp_<n> (the savepoint's commit), not COMMIT — and the outer tx is still alive afterwards.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;

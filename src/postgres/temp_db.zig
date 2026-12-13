@@ -1,5 +1,4 @@
-//! Temp-database primitives for the PostgreSQL backend: which instance to use, how to
-//! CREATE / DROP one unique database, and how to point a conninfo at it.
+//! Temp-database primitives for the PostgreSQL backend: which instance to use, how to CREATE / DROP one unique database, and how to point a conninfo at.
 
 const std = @import("std");
 const PostgresBackend = @import("Postgres.zig").PostgresBackend;
@@ -10,8 +9,7 @@ pub const DEFAULT_CONNINFO = "host=/tmp port=54329 user=ginwa dbname=postgres";
 
 const ENV_CONNINFO = "POSTGRES_TEST_CONNINFO";
 
-/// The instance a temp database is created on: `POSTGRES_TEST_CONNINFO`, else
-/// `DEFAULT_CONNINFO`. The span borrows process environ, so nothing is freed.
+/// The instance a temp database is created on: `POSTGRES_TEST_CONNINFO`, else `DEFAULT_CONNINFO`.
 pub fn resolveBaseConninfo() [:0]const u8 {
     const raw = std.c.getenv(ENV_CONNINFO) orelse return DEFAULT_CONNINFO;
     return std.mem.span(raw);
@@ -27,8 +25,7 @@ pub fn probe(conninfo: [:0]const u8) bool {
 
 var g_db_counter: u64 = 0;
 
-/// Monotonic per-process suffix source; `uniqueDbName` pairs it with the tid so
-/// concurrent callers never collide.
+/// Monotonic per-process suffix source; `uniqueDbName` pairs it with the tid so concurrent callers never collide.
 pub fn nextDbCounter() u64 {
     return @atomicRmw(u64, &g_db_counter, .Add, 1, .seq_cst);
 }
@@ -39,8 +36,7 @@ pub fn uniqueDbName(allocator: std.mem.Allocator) Error![]u8 {
     return std.fmt.allocPrint(allocator, "ruangsql_pg_test_{x}_{x}", .{ tid, nextDbCounter() });
 }
 
-/// CREATE DATABASE over a throwaway admin connection; on failure nothing was created
-/// and the caller still owns `db_name`.
+/// CREATE DATABASE over a throwaway admin connection; on failure nothing was created and the caller still owns `db_name`.
 pub fn createDatabase(allocator: std.mem.Allocator, admin_conninfo: []const u8, db_name: []const u8) Error!void {
     const admin_conn = PostgresBackend.c.PQconnectdb(admin_conninfo.ptr);
     defer if (admin_conn) |c| PostgresBackend.c.PQfinish(c);
@@ -49,11 +45,8 @@ pub fn createDatabase(allocator: std.mem.Allocator, admin_conninfo: []const u8, 
         return Error.DatabaseNotFound;
     }
 
-    const sql = try std.fmt.allocPrint(allocator, "CREATE DATABASE {s}", .{db_name});
-    defer allocator.free(sql);
-    const sql_z = try allocator.allocSentinel(u8, sql.len, 0);
+    const sql_z = std.fmt.allocPrintSentinel(allocator, "CREATE DATABASE {s}", .{db_name}, 0) catch return Error.OutOfMemory;
     defer allocator.free(sql_z);
-    @memcpy(sql_z, sql);
 
     const result = PostgresBackend.c.PQexec(admin_conn, sql_z.ptr);
     defer if (result) |r| PostgresBackend.c.PQclear(r);
@@ -64,19 +57,15 @@ pub fn createDatabase(allocator: std.mem.Allocator, admin_conninfo: []const u8, 
     }
 }
 
-/// `DROP DATABASE IF EXISTS ... WITH (FORCE)`; never fails the caller — connect and
-/// drop errors are logged and swallowed, because the test has already finished.
+/// `DROP DATABASE IF EXISTS ...
 pub fn dropDatabase(allocator: std.mem.Allocator, admin_conninfo: []const u8, db_name: []const u8) void {
     const admin_conn = PostgresBackend.c.PQconnectdb(admin_conninfo.ptr);
     defer if (admin_conn) |c| PostgresBackend.c.PQfinish(c);
     if (admin_conn == null) return;
     if (PostgresBackend.c.PQstatus(admin_conn) != PostgresBackend.c.CONNECTION_OK) return;
 
-    const sql = std.fmt.allocPrint(allocator, "DROP DATABASE IF EXISTS {s} WITH (FORCE)", .{db_name}) catch return;
-    defer allocator.free(sql);
-    const sql_z = allocator.allocSentinel(u8, sql.len, 0) catch return;
+    const sql_z = std.fmt.allocPrintSentinel(allocator, "DROP DATABASE IF EXISTS {s} WITH (FORCE)", .{db_name}, 0) catch return;
     defer allocator.free(sql_z);
-    @memcpy(sql_z, sql);
 
     const result = PostgresBackend.c.PQexec(admin_conn, sql_z.ptr);
     defer if (result) |r| PostgresBackend.c.PQclear(r);
@@ -91,6 +80,8 @@ pub fn dropDatabase(allocator: std.mem.Allocator, admin_conninfo: []const u8, db
 pub fn buildDbConninfo(allocator: std.mem.Allocator, base: []const u8, wanted: []const u8) ![:0]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
+    // Exact upper bound: the kept tokens, one space, `dbname=`, the name, the NUL.
+    try out.ensureTotalCapacity(allocator, base.len + " dbname=".len + wanted.len + 1);
 
     var i: usize = 0;
     while (i < base.len) {

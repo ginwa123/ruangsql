@@ -1,5 +1,4 @@
-//! Behavioral tests for `Postgres.zig`: each test gets a FRESH database on a SHARED
-//! instance via `test_helpers.zig` — with no reachable instance every test silently passes.
+//! Behavioral tests for `Postgres.zig`: each test gets a FRESH database on a SHARED instance via `test_helpers.zig` — with no reachable instance every.
 const std = @import("std");
 const testing = std.testing;
 const builtin = @import("builtin");
@@ -11,16 +10,14 @@ const helpers = @import("test_helpers.zig");
 
 // ─── Per-test isolation ──────────────────────────────────────────────────
 
-// Probing, temp-DB creation and DROP cleanup live in `test_helpers.zig`; these thin
-// `setupDb` / `teardown` wrappers keep this file's sqlite_test.zig-style shape.
+// Probing, temp-DB creation and DROP cleanup live in `test_helpers.zig`; these thin `setupDb` / `teardown` wrappers keep this file's.
 
 const TestEnv = helpers.TestEnv;
 const DbCtx = helpers.TestDb;
 
 fn ensureEnv(allocator: std.mem.Allocator) *const TestEnv {
     _ = helpers.getOrStartTestInstance(allocator);
-    // Return the (possibly empty) cached env so tests gate on `is_available`;
-    // `getOrStartTestInstance` probes only on its first call.
+    // Return the (possibly empty) cached env so tests gate on `is_available`; `getOrStartTestInstance` probes only on its first call.
     return &helpers.g_test_env;
 }
 
@@ -35,8 +32,7 @@ fn teardown(allocator: std.mem.Allocator, ctx: *DbCtx) void {
 
 // ─── Test helpers ─────────────────────────────────────────────────────────
 
-/// Run a single-column SELECT and return a duplicated copy of the first
-/// row's first column. Returns null when the query produces no rows.
+/// Run a single-column SELECT and return a duplicated copy of the first row's first column.
 fn scalarText(alloc: std.mem.Allocator, db: *PostgresBackend, sql: []const u8, args: []const []const u8) !?[]u8 {
     var q = try db.query(alloc, sql, args);
     defer q.deinit();
@@ -48,8 +44,7 @@ fn scalarText(alloc: std.mem.Allocator, db: *PostgresBackend, sql: []const u8, a
     return null;
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 1: Lifecycle
+// ═══════════════════════════════════════════════════════════════════════════ Group 1: Lifecycle
 
 test "init: connect to a fresh test database succeeds" {
     const alloc = testing.allocator;
@@ -130,8 +125,7 @@ test "init on a non-existent database returns an error" {
     const env = ensureEnv(alloc);
     if (!env.is_available) return;
 
-    // The base conninfo points to dbname=postgres. Override to a
-    // dbname that won't exist.
+    // The base conninfo points to dbname=postgres.
     const bad = "host=/tmp port=54329 user=ginwa dbname=ruangsql_definitely_not_a_db connect_timeout=1";
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
@@ -154,8 +148,7 @@ test "deinit is idempotent (no double-free crash)" {
     ctx.db.deinit();
     // threaded still needs to be cleaned up.
     ctx.threaded.deinit();
-    // The backend is already closed, so call `dropDatabase` (not `dropTempDb`) — the
-    // DROP must still run or every live-server run leaks a database on the shared instance.
+    // The backend is already closed, so call `dropDatabase` (not `dropTempDb`) — the DROP must still run or every live-server run leaks a database on the.
     helpers.dropDatabase(alloc, env.conninfo, ctx.db_name);
     alloc.free(ctx.db_name);
 }
@@ -181,8 +174,7 @@ test "changes() called before init returns 0" {
     try testing.expectEqual(@as(i64, 0), db.changes());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 2: exec
+// ═══════════════════════════════════════════════════════════════════════════ Group 2: exec
 
 test "exec CREATE TABLE works" {
     const alloc = testing.allocator;
@@ -337,15 +329,13 @@ test "exec with malformed SQL returns ExecuteFailed" {
     var ctx = try setupDb(alloc, env);
     defer teardown(alloc, &ctx);
 
-    // PG reports PARSE ERROR at execution time, unlike SQLite at prepare time, so the
-    // wrapper surfaces ExecuteFailed (PQexecParams is the unit of execution).
+    // PG reports PARSE ERROR at execution time, unlike SQLite at prepare time, so the wrapper surfaces ExecuteFailed (PQexecParams is the unit of.
     const result = ctx.db.exec(alloc, "NOT VALID SQL AT ALL garbage", &.{});
     try testing.expectError(Error.ExecuteFailed, result);
 }
 
 test "exec with too few args: PG can't infer type, returns ExecuteFailed" {
-    // `paramTypes=NULL`, so PG infers each parameter's type from its bound value: an
-    // unbound `?` errors "could not determine data type of parameter $N" -> ExecuteFailed.
+    // `paramTypes=NULL`, so PG infers each parameter's type from its bound value: an unbound `?` errors "could not determine data type of parameter $N" ->.
     const alloc = testing.allocator;
     const env = ensureEnv(alloc);
     if (!env.is_available) return;
@@ -356,8 +346,7 @@ test "exec with too few args: PG can't infer type, returns ExecuteFailed" {
     try ctx.db.exec(alloc,
         "CREATE TABLE foo (id TEXT, name TEXT)",
         &.{});
-    // SQL has 2 placeholders, we pass 1. PG can't infer the type for
-    // the missing placeholder → ExecuteFailed.
+    // SQL has 2 placeholders, we pass 1.
     const result = ctx.db.exec(alloc,
         "INSERT INTO foo (id, name) VALUES (?, ?)",
         &.{"only_id"});
@@ -456,8 +445,7 @@ test "exec with empty argv when SQL has no placeholders works" {
 }
 
 test "exec multi-statement SQL returns ExecuteFailed (PG rejects multi-stmt in prepared)" {
-    // PQexecParams is a prepared statement, so PG rejects multi-statement input
-    // ("cannot insert multiple commands...") as ExecuteFailed; SQLite runs only the first.
+    // PQexecParams is a prepared statement, so PG rejects multi-statement input ("cannot insert multiple commands...") as ExecuteFailed; SQLite runs only.
     const alloc = testing.allocator;
     const env = ensureEnv(alloc);
     if (!env.is_available) return;
@@ -480,8 +468,7 @@ test "exec multi-statement SQL returns ExecuteFailed (PG rejects multi-stmt in p
     try testing.expectEqualStrings("0", cnt);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 3: queryRow
+// ═══════════════════════════════════════════════════════════════════════════ Group 3: queryRow
 
 test "queryRow returns the single matching row" {
     const alloc = testing.allocator;
@@ -607,8 +594,7 @@ test "queryRow on closed/uninitialized db returns DatabaseNotFound" {
     try testing.expectError(Error.DatabaseNotFound, result);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 4: query (multi-row iterator)
+// ═══════════════════════════════════════════════════════════════════════════ Group 4: query (multi-row iterator)
 
 test "query with no rows returns iterator that yields null" {
     const alloc = testing.allocator;
@@ -800,8 +786,7 @@ test "query iterates many rows (100) without leaks" {
     try testing.expectEqual(@as(usize, 100), count);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 5: changes()
+// ═══════════════════════════════════════════════════════════════════════════ Group 5: changes()
 
 test "changes() reflects INSERT (1)" {
     const alloc = testing.allocator;
@@ -885,8 +870,7 @@ test "changes() returns 0 for non-data-write statements (CREATE TABLE)" {
     try testing.expectEqual(@as(i64, 0), ctx.db.changes());
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 6: Error variant contract
+// ═══════════════════════════════════════════════════════════════════════════ Group 6: Error variant contract
 
 test "exec before init returns DatabaseNotFound" {
     var db: PostgresBackend = .{};
@@ -904,8 +888,7 @@ test "query before init returns DatabaseNotFound" {
     try testing.expectError(Error.DatabaseNotFound, result);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 7: Transaction (tx commit/rollback via API -- never raw BEGIN/COMMIT)
+// ═══════════════════════════════════════════════════════════════════════════ Group 7: Transaction (tx commit/rollback via API -- never raw.
 
 test "tx commit commits inserts" {
     const alloc = testing.allocator;
@@ -951,8 +934,7 @@ test "tx rollback undoes inserts" {
     try testing.expectEqualStrings("0", cnt);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 8: PostgreSQL-specific features
+// ═══════════════════════════════════════════════════════════════════════════ Group 8: PostgreSQL-specific features
 
 test "SERIAL PRIMARY KEY (PG-AUTOINCREMENT) produces sequential IDs" {
     const alloc = testing.allocator;
@@ -1014,8 +996,7 @@ test "schemas with search_path work transparently" {
     try ctx.db.exec(alloc, "CREATE TABLE alt.foo (id TEXT PRIMARY KEY)", &.{});
     try ctx.db.exec(alloc, "INSERT INTO alt.foo VALUES ('a')", &.{});
 
-    // No search_path, so unqualified `foo` resolves in 'public' and misses: PG's
-    // "relation does not exist" is caught and treated as 0.
+    // No search_path, so unqualified `foo` resolves in 'public' and misses: PG's "relation does not exist" is caught and treated as 0.
     const QueryFailed = Error.QueryFailed;
     const cnt_pub_result: ?[]u8 = scalarText(alloc, &ctx.db,
         "SELECT COUNT(*) FROM foo", &.{}) catch |err| switch (err) {
@@ -1079,8 +1060,7 @@ test "JSONB column round-trips a JSON literal" {
     try testing.expect(row.values[0].len > 0);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 9: Transaction struct (begin / tx.exec / commit / rollback)
+// ═══════════════════════════════════════════════════════════════════════════ Group 9: Transaction struct (begin / tx.exec / commit / rollback)
 
 test "begin returns a Transaction and commit persists writes" {
     const alloc = testing.allocator;
@@ -1421,8 +1401,7 @@ test "backend.deinit() while tx is open: tx.commit returns DatabaseNotFound" {
     var tx = try ctx.db.begin();
     try tx.exec(alloc, "INSERT INTO foo VALUES ('a')", &.{});
 
-    // Close the backend while tx is still in flight. The mutex is
-    // held by the tx; commit() must release it AND return DatabaseNotFound.
+    // Close the backend while tx is still in flight.
     ctx.db.deinit();
     const result = tx.commit();
     try testing.expectError(Error.DatabaseNotFound, result);
@@ -1511,8 +1490,7 @@ test "commitOrRollback after explicit commit is a silent no-op" {
     try tx.exec(alloc, "INSERT INTO foo VALUES ('a')", &.{});
     try tx.commit();
 
-    // The key test: commitOrRollback on an already-committed tx must
-    // succeed silently (NOT return Error.TransactionClosed).
+    // The key test: commitOrRollback on an already-committed tx must succeed silently (NOT return Error.TransactionClosed).
     try tx.commitOrRollback();
 
     const cnt = (try scalarText(alloc, &ctx.db,
@@ -1650,11 +1628,9 @@ test "integration: rollback of partial multi-statement leaves DB unchanged" {
     try testing.expectEqualStrings("0", cnt);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  Group 10: ? → $N placeholder translation
+// ═══════════════════════════════════════════════════════════════════════════ Group 10: ?
 
-// The translator runs in every exec/query/queryRow; these cover `?` inside string
-// literals, identifiers and comments, where a mistranslation would corrupt data.
+// The translator runs in every exec/query/queryRow; these cover `?` inside string literals, identifiers and comments, where a mistranslation would.
 
 test "translatePlaceholders: simple ? → $N" {
     const alloc = testing.allocator;
@@ -1664,8 +1640,7 @@ test "translatePlaceholders: simple ? → $N" {
     var ctx = try setupDb(alloc, env);
     defer teardown(alloc, &ctx);
 
-    // The wrapper binds everything as text, so ORDER BY compares lexicographically
-    // here ("1" sorts before "2").
+    // The wrapper binds everything as text, so ORDER BY compares lexicographically here ("1" sorts before "2").
     try ctx.db.exec(alloc,
         "CREATE TABLE foo (id TEXT PRIMARY KEY, n TEXT)",
         &.{});
@@ -1698,8 +1673,7 @@ test "translatePlaceholders: ? inside single-quoted string is preserved" {
     try ctx.db.exec(alloc,
         "CREATE TABLE foo (id TEXT PRIMARY KEY, name TEXT)",
         &.{});
-    // The literal 'foo?' should be passed verbatim as a parameter
-    // value (no translation). The bind is the actual placeholder.
+    // The literal 'foo?' should be passed verbatim as a parameter value (no translation).
     try ctx.db.exec(alloc,
         "INSERT INTO foo VALUES (?, 'foo?')", &.{"u1"});
 
@@ -1720,8 +1694,7 @@ test "translatePlaceholders: ? inside line comment is preserved" {
     try ctx.db.exec(alloc,
         "CREATE TABLE foo (id TEXT PRIMARY KEY, name TEXT)",
         &.{});
-    // The trailing "-- comment? with ?" should be a comment, not a
-    // placeholder. The bind is the actual placeholder.
+    // The trailing "-- comment?
     try ctx.db.exec(alloc,
         "INSERT INTO foo VALUES (?, 'value') -- comment? with ?",
         &.{"u1"});
@@ -1761,8 +1734,7 @@ test "translatePlaceholders: ? inside double-quoted identifier is preserved" {
     var ctx = try setupDb(alloc, env);
     defer teardown(alloc, &ctx);
 
-    // Valid PostgreSQL identifier: "weird?column" — the ? is part of
-    // the identifier name, not a placeholder.
+    // Valid PostgreSQL identifier: "weird?column" — the ?
     try ctx.db.exec(alloc,
         \\CREATE TABLE foo (
         \\    id TEXT PRIMARY KEY,
@@ -1787,8 +1759,7 @@ test "translatePlaceholders: same SQL executed multiple times produces different
     var ctx = try setupDb(alloc, env);
     defer teardown(alloc, &ctx);
 
-    // Each call to exec is a fresh translation, so the ? in the
-    // cached-SQL-by-string pattern still works correctly.
+    // Each call to exec is a fresh translation, so the ?
     try ctx.db.exec(alloc,
         "CREATE TABLE foo (id TEXT PRIMARY KEY, name TEXT)", &.{});
     try ctx.db.exec(alloc,

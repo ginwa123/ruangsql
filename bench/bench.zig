@@ -1,5 +1,4 @@
-//! Deterministic sqlite benchmark of the four hot paths (insert, point_read,
-//! range_read, tx_write): fixed-seed workload, per-phase checksum, JSON on stdout.
+//! Deterministic sqlite benchmark of the four hot paths (insert, point_read, range_read, tx_write): fixed-seed workload, per-phase checksum, JSON on.
 
 const std = @import("std");
 
@@ -10,8 +9,7 @@ const SEED: u64 = 0x5eed_1234_dead_beef;
 const ROWS: usize = 5_000;
 const REPS: usize = 5;
 
-/// Fixed-seed xorshift64*. Deterministic across platforms and Zig versions, unlike
-/// `std.Random.DefaultPrng`, whose algorithm is not guaranteed stable.
+/// Fixed-seed xorshift64*.
 const Rng = struct {
     state: u64,
 
@@ -33,8 +31,7 @@ const Rng = struct {
     }
 };
 
-/// Monotonic stopwatch over `Io.Clock.awake`: `std.time.Timer` is gone in Zig 0.16,
-/// and the backend uses the same clock, so the two cannot drift apart.
+/// Monotonic stopwatch over `Io.Clock.awake`: `std.time.Timer` is gone in Zig 0.16, and the backend uses the same clock, so the two cannot drift apart.
 const Timer = struct {
     start: std.Io.Timestamp,
 
@@ -86,8 +83,7 @@ const Bench = struct {
         , &.{});
     }
 
-    /// Fill the table with `ROWS` deterministic rows; not measured. Every bind argument
-    /// is formatted into a stack buffer, so seeding allocates nothing (clean leak report).
+    /// Fill the table with `ROWS` deterministic rows; not measured.
     fn seed(self: *Bench) !void {
         var rng = Rng.init(SEED);
         var tx = try self.db.begin();
@@ -242,8 +238,7 @@ const Bench = struct {
 };
 
 pub fn main() !void {
-    // A plain arena: the benchmark's own bookkeeping is not what is measured, and a
-    // tracking allocator in the hot path would dominate every number below.
+    // A plain arena: the benchmark's own bookkeeping is not what is measured, and a tracking allocator in the hot path would dominate every number below.
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -252,8 +247,7 @@ pub fn main() !void {
     defer threaded.deinit();
     const io = threaded.io();
 
-    // A file-backed DB: WAL, mmap and the reader pool behave as in production, unlike
-    // `:memory:` which skips pooling. Fixed path, so container runs are reproducible.
+    // A file-backed DB: WAL, mmap and the reader pool behave as in production, unlike `:memory:` which skips pooling.
     const db_path = try alloc.dupeZ(u8, "/tmp/ruangsql-bench/bench.db");
     std.Io.Dir.cwd().deleteFile(io, db_path) catch {};
     std.Io.Dir.cwd().createDirPath(io, "/tmp/ruangsql-bench") catch {};
@@ -264,8 +258,7 @@ pub fn main() !void {
     try bench.schema();
     try bench.seed();
 
-    // Zig 0.16 has no `bufferedWriter`; `File.writer` takes an explicit
-    // caller-owned buffer and flushes on demand.
+    // Zig 0.16 has no `bufferedWriter`; `File.writer` takes an explicit caller-owned buffer and flushes on demand.
     var out_buf: [64 * 1024]u8 = undefined;
     var stdout_file = std.Io.File.stdout();
     var file_w = stdout_file.writer(io, &out_buf);

@@ -1,5 +1,4 @@
-//! Behavioural tests for the WAL writer-slot contract: one writer per file, so a contended write waits out `busy_timeout`
-//! and is then LOST, a DEFERRED read-then-write fails instantly (SQLITE_BUSY_SNAPSHOT, no retry); `:memory:` never contends.
+//! Behavioural tests for the WAL writer-slot contract: one writer per file, so a contended write waits out `busy_timeout` and is then LOST, a DEFERRED.
 
 const std = @import("std");
 const sqlite = @import("Sqlite.zig");
@@ -8,16 +7,14 @@ const SqliteBackend = sqlite.SqliteBackend;
 const Config = sqlite.Config;
 const testing = std.testing;
 
-/// How long the competing writer holds WAL's single writer slot: comfortably longer than the few-hundred-ms
-/// `busy_timeout` under test, so "waited it out" and "gave up" stay unambiguous outcomes.
+/// How long the competing writer holds WAL's single writer slot: comfortably longer than the few-hundred-ms `busy_timeout` under test, so "waited it.
 const HOLD_MS: u64 = 400;
 
 fn sleepMs(io: std.Io, ms: u64) void {
     std.Io.sleep(io, .{ .nanoseconds = @intCast(ms * std.time.ns_per_ms) }, .awake) catch {};
 }
 
-/// Two `SqliteBackend` handles on ONE file-backed database, plus the
-/// `std.Io.Threaded` runtime both need.
+/// Two `SqliteBackend` handles on ONE file-backed database, plus the `std.Io.Threaded` runtime both need.
 const TwoConns = struct {
     threaded: std.Io.Threaded,
     a: SqliteBackend,
@@ -25,8 +22,7 @@ const TwoConns = struct {
     tmp: testing.TmpDir,
     path: [:0]u8,
 
-    /// `cfg_b` is what connection `b` is opened with. `a` is opened with
-    /// `b_cfg_for_a` too when a test needs both sides on the same policy.
+    /// `cfg_b` is what connection `b` is opened with.
     fn init(cfg_b: Config) !TwoConns {
         const alloc = testing.allocator;
         var tmp = testing.tmpDir(.{});
@@ -71,8 +67,7 @@ const TwoConns = struct {
     }
 };
 
-/// Opens a transaction, writes, holds WAL's slot for `HOLD_MS`, then commits. `locked` flips only once the write is
-/// inside the tx (no start-up race); `done` flips after COMMIT — await it, never `join()` twice (that is `unreachable`).
+/// Opens a transaction, writes, holds WAL's slot for `HOLD_MS`, then commits.
 const HoldWriter = struct {
     db: *SqliteBackend,
     allocator: std.mem.Allocator,
@@ -95,8 +90,7 @@ const HoldWriter = struct {
     }
 };
 
-/// Spin until `flag` flips: 20 s of wall clock, an order of magnitude past anything the holder needs. Timing out means
-/// the holder thread died, and since the holder swallows its own error this is the only way the main thread learns it.
+/// Spin until `flag` flips: 20 s of wall clock, an order of magnitude past anything the holder needs.
 fn waitForFlag(flag: *const std.atomic.Value(bool)) !void {
     var spins: usize = 0;
     while (!flag.load(.acquire)) : (spins += 1) {
@@ -112,7 +106,6 @@ fn scalar(db: *SqliteBackend, sql: []const u8) ![]u8 {
     return try alloc.dupe(u8, row.values[0]);
 }
 
-// =====================================================================
 // Connection config
 
 test "initWithConfig: every pragma reads back at the value that was requested" {
@@ -135,12 +128,10 @@ test "initWithConfig: every pragma reads back at the value that was requested" {
 }
 
 test "Config defaults: WAL, a 15s writer wait, a bounded WAL file, synchronous FULL" {
-    // 15 s of `busy_timeout_ms` because 5 s is not enough when a second process shares the file; the wait costs
-    // nothing when nobody else is writing.
+    // 15 s of `busy_timeout_ms` because 5 s is not enough when a second process shares the file; the wait costs nothing when nobody else is writing.
     const defaults: Config = .{};
     try testing.expectEqual(@as(u32, 15_000), defaults.busy_timeout_ms);
-    // `synchronous` stays at SQLite's own default so this package never silently changes a consumer's durability;
-    // an app that wants WAL's documented `.normal` opts in explicitly.
+    // `synchronous` stays at SQLite's own default so this package never silently changes a consumer's durability; an app that wants WAL's documented.
     try testing.expectEqual(sqlite.Synchronous.full, defaults.synchronous);
     try testing.expectEqual(@as(i64, 64 * 1024 * 1024), defaults.journal_size_limit_bytes);
     try testing.expectEqual(@as(u32, 1_000), defaults.wal_autocheckpoint_pages);
@@ -156,8 +147,7 @@ test "Config defaults: WAL, a 15s writer wait, a bounded WAL file, synchronous F
     try testing.expectEqual(@as(i64, 64 * 1024 * 1024), got.journal_size_limit_bytes);
 }
 
-// Positive control for the two tests above: `readConfig` reports a PER-CONNECTION value, so a config applied to `b`
-// must not change what `a` reads back — that is the assertion catching a process-wide setting.
+// Positive control for the two tests above: `readConfig` reports a PER-CONNECTION value, so a config applied to `b` must not change what `a` reads back.
 test "readConfig: each connection reports its own settings" {
     const alloc = testing.allocator;
     var conns = try TwoConns.init(.{ .busy_timeout_ms = 7_777, .synchronous = .normal });
@@ -172,7 +162,6 @@ test "readConfig: each connection reports its own settings" {
     try testing.expectEqual(@as(i64, 2), a_cfg.synchronous);
 }
 
-// =====================================================================
 // Writer-slot contention
 
 // The core of the fix: a contended write WAITS instead of being lost.
@@ -195,8 +184,7 @@ test "a write waits out a competing writer instead of failing" {
 
     try waitForFlag(&locked);
 
-    // No retry here: the assertion is that SQLite's own busy handler,
-    // armed by the config, covers the holder's HOLD_MS hold.
+    // No retry here: the assertion is that SQLite's own busy handler, armed by the config, covers the holder's HOLD_MS hold.
     try conns.b.exec(alloc, "INSERT INTO t VALUES (2)", &.{});
 
     try waitForFlag(&done);
@@ -206,8 +194,7 @@ test "a write waits out a competing writer instead of failing" {
     try testing.expectEqualStrings("2", count);
 }
 
-// The negative control for the test above: without it, "waits it out" could pass for unrelated reasons (slow disk,
-// scheduler pause, holder finishing early). Same race, 1 ms timeout, and the write is LOST — the bug report's failure.
+// The negative control for the test above: without it, "waits it out" could pass for unrelated reasons (slow disk, scheduler pause, holder finishing.
 test "without a long enough busy_timeout the same race loses the write" {
     const alloc = testing.allocator;
     var conns = try TwoConns.init(.{ .busy_timeout_ms = 1 });
@@ -233,15 +220,13 @@ test "without a long enough busy_timeout the same race loses the write" {
     );
 }
 
-// `begin()` emits BEGIN IMMEDIATE, so a read-then-write transaction takes the writer slot up front — where
-// `busy_timeout` applies — instead of finding at write time that its snapshot is stale. The DEFERRED failure runs first.
+// `begin()` emits BEGIN IMMEDIATE, so a read-then-write transaction takes the writer slot up front — where `busy_timeout` applies — instead of finding.
 test "begin: read-then-write survives another connection committing mid-transaction" {
     const alloc = testing.allocator;
     var conns = try TwoConns.init(.{ .busy_timeout_ms = 5_000 });
     defer conns.deinit();
 
-    // --- the failure a DEFERRED transaction produces -------------------
-    // `b` takes a read snapshot, `a` commits, then `b` writes.
+    // --- the failure a DEFERRED transaction produces ------------------- `b` takes a read snapshot, `a` commits, then `b` writes.
     {
         var tx = try conns.b.beginDeferred();
         {
@@ -254,8 +239,7 @@ test "begin: read-then-write survives another connection committing mid-transact
         try testing.expectError(error.ExecuteFailed, res);
     }
 
-    // --- the same sequence under `begin()` ----------------------------
-    // The write lock is taken at `begin()`, so `a` waits rather than committing into the middle of `b`'s tx; `b` lands.
+    // --- the same sequence under `begin()` ---------------------------- The write lock is taken at `begin()`, so `a` waits rather than committing into the.
     var tx = try conns.b.begin();
     {
         var probe = try tx.queryRow(alloc, "SELECT COUNT(*) FROM t", &.{});

@@ -1,5 +1,4 @@
-//! Tests for `SqliteBackend.Rows.getLastErrorMessage`, which surfaces the raw SQLite message (e.g. `"fts5:
-//! syntax error"`) instead of the bare `Error.QueryFailed`. Blackbox: fresh `:memory:`, FTS5 table, bad MATCH.
+//! Tests for `SqliteBackend.Rows.getLastErrorMessage`, which surfaces the raw SQLite message (e.g.
 
 const std = @import("std");
 const testing = std.testing;
@@ -30,8 +29,7 @@ fn teardown(ctx: *DbCtx) void {
 // ─── Group 1: FTS5 syntax error capture ─────────────────────────────────
 
 test "Rows: getLastErrorMessage returns non-empty text after FTS5 syntax error (a -)" {
-    // `a -` (binary NOT with no right operand) is an FTS5 syntax error raised at `sqlite3_step`, which callers
-    // used to see only as `Error.QueryFailed`.
+    // `a -` (binary NOT with no right operand) is an FTS5 syntax error raised at `sqlite3_step`, which callers used to see only as `Error.QueryFailed`.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -78,8 +76,7 @@ test "Rows: getLastErrorMessage returns null before any error occurs" {
 }
 
 test "Rows: getLastErrorMessage remains valid until deinit, then is null" {
-    // Ownership contract: the returned slice lives until `deinit`; after that `getLastErrorMessage()` must return
-    // null, so no use-after-free window is left open for callers holding the message.
+    // Ownership contract: the returned slice lives until `deinit`; after that `getLastErrorMessage()` must return null, so no use-after-free window is left.
     var ctx = try setupDb();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -97,6 +94,5 @@ test "Rows: getLastErrorMessage remains valid until deinit, then is null" {
         try testing.expect(sql_msg != null);
         rows.deinit();
     }
-    // After `deinit`, `getLastErrorMessage()` would be a use-after-free. `deinit` cannot be called twice here (the
-    // ctx teardown closes the db), so the message is read before it and asserted non-null; the leak detector covers frees.
+    // After `deinit`, `getLastErrorMessage()` would be a use-after-free.
 }

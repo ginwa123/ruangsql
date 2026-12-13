@@ -83,6 +83,12 @@
         "build.zig.zon",
         "src",
         "scripts",
+        // The vendored sqlite3 amalgamation. `vendor/sqlite3/` is what makes a
+        // URL+hash consumer build on a host with no system sqlite3 (Windows CI,
+        // any clean machine): the probe falls back to compiling `sqlite3.c`
+        // here, and a `.paths` list that omits `vendor` makes that file
+        // invisible to every consumer — the same trap kabelweb hit with libcurl.
+        "vendor",
         "README.md",
     },
 }

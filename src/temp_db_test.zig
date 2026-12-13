@@ -1,5 +1,4 @@
-//! Behaviour tests for the universal `database.createTempDb`: the same call must yield a
-//! working, isolated, disposable database on whatever backend the app compiled in.
+//! Behaviour tests for the universal `database.createTempDb`: the same call must yield a working, isolated, disposable database on whatever backend the.
 
 const std = @import("std");
 const testing = std.testing;

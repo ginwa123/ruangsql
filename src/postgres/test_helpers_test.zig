@@ -1,5 +1,4 @@
-//! Tests for the helper API surface in `test_helpers.zig` that `postgres_test.zig`
-//! depends on; every test gates on `is_available` and skips without a live PG instance.
+//! Tests for the helper API surface in `test_helpers.zig` that `postgres_test.zig` depends on; every test gates on `is_available` and skips without a.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -13,8 +12,7 @@ test "getOrStartTestInstance returns a usable TestEnv on a live instance" {
 
     if (!env.is_available) return; // skip silently if no PG
 
-    // libpq needs a NUL-terminated C string: for a `[:0]` slice the sentinel lives at
-    // index `len`, which itself excludes it.
+    // libpq needs a NUL-terminated C string: for a `[:0]` slice the sentinel lives at index `len`, which itself excludes it.
     try testing.expect(env.conninfo.len > 0);
     try testing.expect(env.conninfo[env.conninfo.len] == 0);
 }
@@ -46,8 +44,7 @@ test "createTempDb returns a unique, open, working backend" {
     defer row.deinit(alloc);
     try testing.expectEqualStrings("1", row.values[0]);
 
-    // db_name is non-empty and NUL-prefixed via the standard
-    // ruangsql_pg_test_<pid>_<counter> scheme.
+    // db_name is non-empty and NUL-prefixed via the standard ruangsql_pg_test_<pid>_<counter> scheme.
     try testing.expect(std.mem.startsWith(u8, ctx.db_name, "ruangsql_pg_test_"));
 }
 
@@ -65,8 +62,7 @@ test "createTempDb is isolated: two calls produce independent DBs" {
     // Different DB names.
     try testing.expect(!std.mem.eql(u8, ctx1.db_name, ctx2.db_name));
 
-    // The two contexts hold different (opaque) PGconn pointers — we compare the
-    // addresses, never dereference them.
+    // The two contexts hold different (opaque) PGconn pointers — we compare the addresses, never dereference them.
     try testing.expect(@intFromPtr(ctx1.db.conn) != @intFromPtr(ctx2.db.conn));
 
     // ctx1 can create a table without affecting ctx2.
@@ -89,8 +85,7 @@ test "createTempDb: failure on bad base conninfo returns error" {
     const env = helpers.getOrStartTestInstance(alloc);
     if (!env.is_available) return;
 
-    // The bad port plus a short connect_timeout makes the CREATE DATABASE step
-    // fail at PQconnectdb with DatabaseNotFound.
+    // The bad port plus a short connect_timeout makes the CREATE DATABASE step fail at PQconnectdb with DatabaseNotFound.
     const result = helpers.createTempDb(alloc,
         "host=/tmp port=1 user=ginwa dbname=postgres connect_timeout=1");
     try testing.expectError(helpers.PostgresError.DatabaseNotFound, result);
@@ -117,8 +112,7 @@ test "dropTempDb actually drops the database (verified by name lookup)" {
     var sql_buf: [256]u8 = undefined;
     const sql = std.fmt.bufPrint(&sql_buf,
         "SELECT 1 FROM pg_database WHERE datname = '{s}'", .{db_name}) catch return;
-    // Copy to a NUL-terminated buffer so libpq can read it as a C
-    // string. (bufPrint does not write a NUL terminator in Zig 0.16.)
+    // Copy to a NUL-terminated buffer so libpq can read it as a C string.
     const sql_z = try alloc.allocSentinel(u8, sql.len, 0);
     defer alloc.free(sql_z);
     @memcpy(sql_z, sql);
@@ -147,8 +141,7 @@ test "buildDbConninfo strips existing dbname= and appends new one" {
         "host=/tmp port=54329 user=ginwa dbname=postgres", "new_db");
     defer alloc.free(out);
 
-    // The output must contain dbname=new_db (the LAST dbname wins
-    // in libpq, but our wrapper strips to be safe).
+    // The output must contain dbname=new_db (the LAST dbname wins in libpq, but our wrapper strips to be safe).
     try testing.expect(std.mem.indexOf(u8, out, "dbname=new_db") != null);
     // And must NOT contain the old dbname=postgres.
     try testing.expect(std.mem.indexOf(u8, out, "dbname=postgres") == null);
@@ -180,8 +173,7 @@ test "createDatabase: standalone helper creates a database on the shared instanc
         .{ pid_bits, counter_value });
     defer alloc.free(db_name);
 
-    // Use `createDatabase`/`dropDatabase` (not `createTempDb`) and always drop on any
-    // exit path, so an early assertion failure can't leave a stray database behind.
+    // Use `createDatabase`/`dropDatabase` (not `createTempDb`) and always drop on any exit path, so an early assertion failure can't leave a stray database.
     try helpers.createDatabase(alloc, env.conninfo, db_name);
     defer helpers.dropDatabase(alloc, env.conninfo, db_name);
 
@@ -226,13 +218,11 @@ test "dropDatabase: standalone helper drops a database (no TestDb needed)" {
         .{ pid_bits, counter_value });
     defer alloc.free(db_name);
 
-    // Standalone helper create + drop, no PostgresBackend opened; the drop is deferred
-    // so a failure between the two never leaves a stray database.
+    // Standalone helper create + drop, no PostgresBackend opened; the drop is deferred so a failure between the two never leaves a stray database.
     try helpers.createDatabase(alloc, env.conninfo, db_name);
     defer helpers.dropDatabase(alloc, env.conninfo, db_name);
 
-    // Drop now, then verify; the defer above stays as a safety net, and dropping a
-    // missing database is non-fatal via IF EXISTS.
+    // Drop now, then verify; the defer above stays as a safety net, and dropping a missing database is non-fatal via IF EXISTS.
     helpers.dropDatabase(alloc, env.conninfo, db_name);
 
     // Verify it's gone.
@@ -258,8 +248,7 @@ test "dropDatabase: non-fatal on missing database (IF EXISTS branch)" {
     const env = helpers.getOrStartTestInstance(alloc);
     if (!env.is_available) return;
 
-    // Drop a database that doesn't exist — must not crash, must not
-    // return an error (the function returns void).
+    // Drop a database that doesn't exist — must not crash, must not return an error (the function returns void).
     helpers.dropDatabase(alloc, env.conninfo, "ruangsql_pg_test_definitely_not_real_zzz");
 }
 
@@ -274,11 +263,9 @@ test "dropDatabase: non-fatal on bad admin conninfo" {
         "ruangsql_pg_test_anything");
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-//  LEAK-PREVENTION TESTS — the three that matter for production confidence
+// ═══════════════════════════════════════════════════════════════════════════ LEAK-PREVENTION TESTS — the three that matter for production confidence
 
-// Concurrent createTempDb/dropTempDb must not crash and must yield distinct databases;
-// after stress runs no fds leak and no `ruangsql_pg_test_*` row survives in pg_database.
+// Concurrent createTempDb/dropTempDb must not crash and must yield distinct databases; after stress runs no fds leak and no `ruangsql_pg_test_*` row.
 
 
 test "LEAK: no fd leaks — open+drop fd count is stable across 10 sequential cycles" {
@@ -298,8 +285,7 @@ test "LEAK: no fd leaks — open+drop fd count is stable across 10 sequential cy
 
     const fds_after = countOpenFds();
 
-    // libpq keeps a small per-connection cache that grows up to a maximum, so the
-    // check tolerates +5 fds of drift before flagging a leak.
+    // libpq keeps a small per-connection cache that grows up to a maximum, so the check tolerates +5 fds of drift before flagging a leak.
     const drift: isize = @as(isize, @intCast(fds_after)) - @as(isize, @intCast(fds_before));
     if (drift > 5) {
         std.debug.print(
@@ -315,8 +301,7 @@ test "LEAK: no stray databases — pg_database is empty after a stress run" {
     const env = helpers.getOrStartTestInstance(alloc);
     if (!env.is_available) return;
 
-    // Run 20 cycles. Each one creates + drops a database. If the
-    // partial-failure cleanup hole is back, some DBs will linger.
+    // Run 20 cycles.
     const CYCLES = 20;
     var i: usize = 0;
     while (i < CYCLES) : (i += 1) {
@@ -324,8 +309,7 @@ test "LEAK: no stray databases — pg_database is empty after a stress run" {
         helpers.dropTempDb(alloc, &ctx);
     }
 
-    // Probe pg_database directly via libpq. Any ruangsql_pg_test_* entry
-    // is a leak.
+    // Probe pg_database directly via libpq.
     const probe = PostgresBackend.c.PQconnectdb(env.conninfo.ptr);
     defer if (probe) |p| PostgresBackend.c.PQfinish(p);
     if (probe == null) return;
@@ -350,8 +334,7 @@ test "LEAK: no stray databases — pg_database is empty after a stress run" {
     try testing.expectEqual(@as(usize, 0), leaked);
 }
 
-/// Count this process's open fds via `/proc/self/fd/` for the fd-leak test. Linux-only
-/// and comptime-gated; uses libc `opendir`/`readdir` since Zig 0.16 std.fs needs an `Io`.
+/// Count this process's open fds via `/proc/self/fd/` for the fd-leak test.
 fn countOpenFds() usize {
     if (comptime builtin.os.tag != .linux) return 0;
     const maybe_dir = std.c.opendir("/proc/self/fd");

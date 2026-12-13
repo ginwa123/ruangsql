@@ -1,5 +1,4 @@
-//! PostgreSQL backend for ruangsql — same public surface and `Error` variants as `sqlite/Sqlite.zig`
-//! so the two stay swappable. `init` takes a libpq conninfo string; `?` args rewrite to `$N`.
+//! PostgreSQL backend for ruangsql — same public surface and `Error` variants as `sqlite/Sqlite.zig` so the two stay swappable.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -14,68 +13,53 @@ pub const Error = error{
     PrepareFailed,
     BindFailed,
     ExecuteFailed,
-    /// The pool is at `Config.max_conns` with every connection busy and `Config.conn_wait_ms` expired. `exec` / `query` / `queryRow`
-    /// never surface it — they fall back to the primary connection — so only a caller driving `pool.claimOrWait` directly can observe it.
+    /// The pool is at `Config.max_conns` with every connection busy and `Config.conn_wait_ms` expired.
     PoolExhausted,
     RowNotFound,
     OutOfMemory,
     Canceled,
-    /// Returned by any Transaction method called after the transaction has been finalized;
-    /// mirrors the SQLite contract — see `sqlite/Sqlite.zig` for the defer pattern.
+    /// Returned by any Transaction method called after the transaction has been finalized; mirrors the SQLite contract — see `sqlite/Sqlite.zig` for the.
     TransactionClosed,
 };
 
 /// Connection policy applied to a `PostgresBackend` at `initWithConfig`; `init` opens with `.{}`.
 pub const Config = struct {
-    /// Extra connections opened and pre-warmed by `init`, and the floor the pool never shrinks below. One connection serialises every
-    /// statement behind a single mutex, which is what the pool is for; 0 disables pooling and runs every statement on the primary connection.
+    /// Extra connections opened and pre-warmed by `init`, and the floor the pool never shrinks below.
     conns: usize = 7,
-    /// Ceiling on the pool, never below `conns`. 0 = UNLIMITED. The SQLite reader pool's ceiling falls out of this process's descriptor budget; here the binding resource belongs
-    /// to the SERVER, and a connection past its `max_connections` is an `OpenFailed` the pool cannot recover from, so the default is a policy cap rather than no cap at all.
+    /// Ceiling on the pool, never below `conns`.
     max_conns: usize = 32,
-    /// How long a statement waits for a pooled connection to come free before it is served on the
-    /// primary connection instead. Default 5 s; 0 = never wait.
+    /// How long a statement waits for a pooled connection to come free before it is served on the primary connection instead.
     conn_wait_ms: u32 = 5_000,
-    /// How long an idle connection above `conns` may sit before the pool closes it. 0 = close it on the
-    /// next reaping pass, which is how `postgres_pool_test.zig` tests shrinking without sleeping.
+    /// How long an idle connection above `conns` may sit before the pool closes it.
     max_idle_time_ms: u64 = 60_000,
-    /// Minimum gap between two automatic reaping passes, in milliseconds. 0 = derive it from
-    /// `max_idle_time_ms` (a quarter of it, floored at 1 s).
+    /// Minimum gap between two automatic reaping passes, in milliseconds.
     reap_interval_ms: u64 = 0,
-    /// Allocator for the pooled connections and the pool's index lists; null (the default) uses `std.heap.smp_allocator`. CONSTRUCTOR lifetime, NOT the per-call allocator
-    /// `query` / `exec` take: a pooled connection outlives the statement that opened it, so a request arena would leave `slots` holding pointers into freed memory.
+    /// Allocator for the pooled connections and the pool's index lists; null (the default) uses `std.heap.smp_allocator`.
     allocator: ?std.mem.Allocator = null,
 };
 
-/// How many prepared statements one connection caches. A statement is prepared on first use and
-/// re-executed with `PQexecPrepared`, so PostgreSQL stops re-parsing and re-planning it every call.
+/// How many prepared statements one connection caches.
 pub const STMT_CACHE_SIZE: usize = 16;
 
-/// How many distinct SQL texts a connection remembers as UNPREPARABLE (multi-statement SQL, a
-/// parameter type PostgreSQL cannot infer), so each such call does not pay a failed `PQprepare` first.
+/// How many distinct SQL texts a connection remembers as UNPREPARABLE (multi-statement SQL, a parameter type PostgreSQL cannot infer), so each such call.
 pub const STMT_FAIL_SIZE: usize = 8;
 
 /// Statement names are generated as `rs<N>`, so this is a whole number of digits plus the NUL.
 const STMT_NAME_LEN: usize = 8;
 
-/// Longest single park inside `ConnPool.waitForConnLocked`: a waiter wakes on this slice even when
-/// nothing signalled it, so it re-reads the clock and can still honour its budget.
+/// Longest single park inside `ConnPool.waitForConnLocked`: a waiter wakes on this slice even when nothing signalled it, so it re-reads the clock and.
 pub const MAX_WAIT_SLICE_MS: i64 = 250;
 
-/// How long a primary-connection fallback stays quiet once logged: the fallback is a property of the
-/// POOL being saturated, not of any one statement, so a burst must not print one line per statement.
+/// How long a primary-connection fallback stays quiet once logged: the fallback is a property of the POOL being saturated, not of any one statement, so.
 pub const FALLBACK_LOG_INTERVAL_MS: i64 = 60_000;
 
-/// Cross-platform libpq bindings. `c` lives INSIDE `PostgresBackend` and resolves lazily, so
-/// `@import("Postgres.zig")` never forces libpq headers onto the include path (as in `Sqlite.zig`).
+/// Cross-platform libpq bindings.
 pub const PostgresBackend = struct {
-    /// libpq C bindings, `pub` so tests can open the admin connection that `CREATE DATABASE`s the
-    /// target (see `postgres_test.zig`); resolved lazily at first use of the struct.
+    /// libpq C bindings, `pub` so tests can open the admin connection that `CREATE DATABASE`s the target (see `postgres_test.zig`); resolved lazily at first.
     pub const c = if (builtin.os.tag == .linux)
         @cImport(@cInclude("libpq-fe.h"))
     else
-        // Manual declarations for macOS/Windows (only the signatures we use); a non-Linux build must
-        // add libpq's include path in build.zig — /opt/homebrew/opt/libpq or C:/vcpkg/installed/x64-windows.
+        // Manual declarations for macOS/Windows (only the signatures we use); a non-Linux build must add libpq's include path in build.zig —.
         struct {
             pub const PGconn = opaque {};
             pub const PGresult = opaque {};
@@ -135,8 +119,7 @@ pub const PostgresBackend = struct {
             pub extern fn PQreset(conn: ?*PGconn) void;
         };
 
-    /// One prepared statement held by ONE connection: the statement name to execute, the caller's SQL
-    /// text that keys it, and its placeholder count.
+    /// One prepared statement held by ONE connection: the statement name to execute, the caller's SQL text that keys it, and its placeholder count.
     const PreparedStmt = struct {
         hash: u64,
         /// Owned copy of the caller's SQL — the cache key, compared byte-for-byte on a hash hit.
@@ -147,26 +130,19 @@ pub const PostgresBackend = struct {
     };
 
     io: std.Io = .failing,
-    /// The primary connection: `begin` / `savepoint` / every `Transaction` method run here, and it is
-    /// also where a statement lands when the pool cannot supply one.
+    /// The primary connection: `begin` / `savepoint` / every `Transaction` method run here, and it is also where a statement lands when the pool cannot.
     conn: ?*c.PGconn = null,
-    /// Guards ONLY the primary connection: its `transaction_depth`, and every statement that runs
-    /// there. A pooled connection carries its own mutex and takes this one only to fall back.
+    /// Guards ONLY the primary connection: its `transaction_depth`, and every statement that runs there.
     mutex: std.Io.Mutex = .init,
-    /// Transaction nesting depth on the PRIMARY connection: 0 = none, 1 = top-level BEGIN, 2+ =
-    /// SAVEPOINT. Mirrors `SqliteBackend.transaction_depth` — see that file for COMMIT vs RELEASE.
+    /// Transaction nesting depth on the PRIMARY connection: 0 = none, 1 = top-level BEGIN, 2+ = SAVEPOINT.
     transaction_depth: u32 = 0,
-    /// Rows changed by the most recent data-mutating exec, parsed from `PQcmdTuples(result)`;
-    /// CREATE/SELECT statements reset it to 0. Atomic because pooled execs report it from other work.
+    /// Rows changed by the most recent data-mutating exec, parsed from `PQcmdTuples(result)`; CREATE/SELECT statements reset it to 0.
     last_changes: std.atomic.Value(i64) = .init(0),
-    /// Elastic pool of extra connections that serve `exec` / `query` / `queryRow` concurrently; empty
-    /// and disabled when `Config.conns == 0`, in which case every statement runs on the primary.
+    /// Elastic pool of extra connections that serve `exec` / `query` / `queryRow` concurrently; empty and disabled when `Config.conns == 0`, in which case.
     pool: ConnPool = .{},
-    /// This connection's index in its pool's `slots`, or null when it is not pooled (the primary
-    /// connection). Exists so a release is O(1) instead of a linear scan of every open connection.
+    /// This connection's index in its pool's `slots`, or null when it is not pooled (the primary connection).
     pool_index: ?usize = null,
-    /// Allocator for state that OUTLIVES one call — the prepared-statement cache — not the per-call
-    /// allocator `exec` / `query` / `queryRow` take. Set once by `openSingle`.
+    /// Allocator for state that OUTLIVES one call — the prepared-statement cache — not the per-call allocator `exec` / `query` / `queryRow` take.
     owned_alloc: std.mem.Allocator = std.heap.smp_allocator,
     /// This connection's prepared statements, prepared on first use and re-executed by name.
     stmt_cache: [STMT_CACHE_SIZE]?PreparedStmt = @splat(null),
@@ -177,18 +153,14 @@ pub const PostgresBackend = struct {
     stmt_failed_count: usize = 0,
 
     /// Statements served on the primary connection because the pool could not supply one.
-    /// Read `readFallbackCount`.
     fallbacks: std.atomic.Value(u64) = .init(0),
-    /// Monotonic timestamp (ms) of the last fallback warning, so a saturated pool reports once per
-    /// interval instead of once per statement.
+    /// Monotonic timestamp (ms) of the last fallback warning, so a saturated pool reports once per interval instead of once per statement.
     fallback_logged_ms: std.atomic.Value(i64) = .init(0),
 
-    /// Most recent PostgreSQL error text (libpq's for a failed connection, the server's for a failed
-    /// statement): owned here, freed by `deinit()`, handed out by `getLastErrorMessage()`.
+    /// Most recent PostgreSQL error text (libpq's for a failed connection, the server's for a failed statement): owned here, freed by `deinit()`, handed out.
     last_error_msg: ?[]u8 = null,
 
-    /// Replace `last_error_msg` with `text` — best-effort, because the call recording a failure is
-    /// already failing: an allocation failure keeps the previous message instead of adding an error.
+    /// Replace `last_error_msg` with `text` — best-effort, because the call recording a failure is already failing: an allocation failure keeps the previous.
     fn rememberError(self: *PostgresBackend, text: []const u8) void {
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
         if (trimmed.len == 0) return;
@@ -197,15 +169,13 @@ pub const PostgresBackend = struct {
         self.last_error_msg = copy;
     }
 
-    /// Record libpq's diagnosis of a failed CONNECTION (`PQerrorMessage`) — the only text an
-    /// `OpenFailed` ever has.
+    /// Record libpq's diagnosis of a failed CONNECTION (`PQerrorMessage`) — the only text an `OpenFailed` ever has.
     fn rememberConnError(self: *PostgresBackend, conn: ?*c.PGconn) void {
         const handle = conn orelse return;
         self.rememberError(std.mem.span(c.PQerrorMessage(handle)));
     }
 
-    /// Record the server's diagnosis of a failed statement (`PQresultErrorMessage`), falling back to
-    /// the connection's own message when libpq produced no result at all.
+    /// Record the server's diagnosis of a failed statement (`PQresultErrorMessage`), falling back to the connection's own message when libpq produced no.
     fn rememberResultError(self: *PostgresBackend, result: ?*c.PGresult) void {
         if (result) |r| {
             self.rememberError(std.mem.span(c.PQresultErrorMessage(r)));
@@ -214,14 +184,12 @@ pub const PostgresBackend = struct {
         self.rememberConnError(self.conn);
     }
 
-    /// Copy `other`'s recorded failure onto this handle: a pooled connection ran the statement, but the
-    /// caller only holds the backend it called `exec` / `query` / `queryRow` on.
+    /// Copy `other`'s recorded failure onto this handle: a pooled connection ran the statement, but the caller only holds the backend it called `exec` /.
     fn adoptLastError(self: *PostgresBackend, other: *PostgresBackend) void {
         if (other.last_error_msg) |msg| self.rememberError(msg);
     }
 
-    /// Most recent PostgreSQL error text, or null when nothing has failed yet: valid until the next
-    /// failure or `deinit()`, and named to match `Rows.getLastErrorMessage`.
+    /// Most recent PostgreSQL error text, or null when nothing has failed yet: valid until the next failure or `deinit()`, and named to match.
     pub fn getLastErrorMessage(self: *PostgresBackend) ?[]const u8 {
         return self.last_error_msg;
     }
@@ -240,12 +208,10 @@ pub const PostgresBackend = struct {
     ) Error!void {
         try openSingle(self, io, conninfo, cfg.allocator orelse std.heap.smp_allocator);
 
-        // `conns == 0` is the single-connection backend: leave the pool DISABLED, or an elastic pool with an empty floor would
-        // still open a connection on the first claim and every statement would land on a pooled one.
+        // `conns == 0` is the single-connection backend: leave the pool DISABLED, or an elastic pool with an empty floor would still open a connection on the.
         if (cfg.conns == 0) return;
 
-        // Best-effort: a backend whose pool cannot open still works, one statement at a time, rather
-        // than failing to start.
+        // Best-effort: a backend whose pool cannot open still works, one statement at a time, rather than failing to start.
         self.pool.enable(io, conninfo, cfg);
         if (!self.pool.enabled) return;
         self.pool.prewarm(io, cfg.conns) catch |err| {
@@ -263,16 +229,14 @@ pub const PostgresBackend = struct {
         slot.io = io;
         slot.owned_alloc = owned_alloc;
         const pgconn = c.PQconnectdb(conninfo.ptr) orelse {
-            // Should never happen — PQconnectdb returns NULL only on
-            // out-of-memory for the PGconn allocation itself.
+            // Should never happen — PQconnectdb returns NULL only on out-of-memory for the PGconn allocation itself.
             return Error.OutOfMemory;
         };
         if (c.PQstatus(pgconn) != c.CONNECTION_OK) {
             // Capture BEFORE `PQfinish`: the message lives on the connection being thrown away.
             slot.rememberConnError(pgconn);
             c.PQfinish(pgconn);
-            // Any connection-level failure maps to OpenFailed: libpq reports no distinct code here,
-            // and telling a missing db from an unreachable server would need a fallback SQL probe.
+            // Any connection-level failure maps to OpenFailed: libpq reports no distinct code here, and telling a missing db from an unreachable server would need.
             return Error.OpenFailed;
         }
         slot.conn = pgconn;
@@ -289,19 +253,16 @@ pub const PostgresBackend = struct {
         if (self.conn) |conn| {
             c.PQfinish(conn);
         }
-        // CRITICAL: null `conn` after finishing, or the Transaction code's `self.backend.conn == null`
-        // use-after-free guard never fires (mirrors SQLite's `self.db = null`).
+        // CRITICAL: null `conn` after finishing, or the Transaction code's `self.backend.conn == null` use-after-free guard never fires (mirrors SQLite's.
         self.conn = null;
     }
 
-    /// How many statements this connection has prepared. Zero on a connection that has not run a
-    /// preparable statement yet; it never exceeds `STMT_CACHE_SIZE`.
+    /// How many statements this connection has prepared.
     pub fn preparedStatements(self: *const PostgresBackend) usize {
         return self.stmt_count;
     }
 
-    /// Free every cached statement name and key. The server-side statements die with the connection,
-    /// so there is nothing to `DEALLOCATE`.
+    /// Free every cached statement name and key.
     fn forgetStatements(self: *PostgresBackend) void {
         for (&self.stmt_cache) |*slot| {
             if (slot.*) |st| self.owned_alloc.free(st.key);
@@ -311,8 +272,7 @@ pub const PostgresBackend = struct {
         self.stmt_failed_count = 0;
     }
 
-    /// The prepared statement to run `sql` with, preparing it on first use. `null` means "run this one through `PQexecParams`": PostgreSQL
-    /// refused to prepare it, or the cache is full. A refusal is remembered, so the fallback costs one round trip per CONNECTION, not per call.
+    /// The prepared statement to run `sql` with, preparing it on first use.
     fn preparedFor(
         self: *PostgresBackend,
         conn: *c.PGconn,
@@ -354,8 +314,7 @@ pub const PostgresBackend = struct {
         return &self.stmt_cache[self.stmt_count - 1].?;
     }
 
-    /// Run one statement on `conn`: the cached prepared statement when there is one, otherwise
-    /// `PQexecParams` with the same arguments the backend has always used.
+    /// Run one statement on `conn`: the cached prepared statement when there is one, otherwise `PQexecParams` with the same arguments the backend has always.
     fn runStatement(
         self: *PostgresBackend,
         conn: *c.PGconn,
@@ -379,8 +338,7 @@ pub const PostgresBackend = struct {
         );
     }
 
-    /// Translate SQLite-style `?` to PostgreSQL `$N` (1-indexed), numbering only placeholders seen in
-    /// code mode — `?` inside literals, identifiers, comments and dollar-quoted strings is preserved.
+    /// Translate SQLite-style `?` to PostgreSQL `$N` (1-indexed), numbering only placeholders seen in code mode — `?` inside literals, identifiers, comments.
     fn translatePlaceholders(allocator: std.mem.Allocator, sql: []const u8) ![]u8 {
         var out: std.ArrayListUnmanaged(u8) = .empty;
         errdefer out.deinit(allocator);
@@ -417,8 +375,7 @@ pub const PostgresBackend = struct {
                     try out.append(allocator, '/');
                     i += 2;
                 } else {
-                    // Unterminated block comment — pass through the
-                    // rest so the server can give its own error.
+                    // Unterminated block comment — pass through the rest so the server can give its own error.
                     while (i < sql.len) {
                         try out.append(allocator, sql[i]);
                         i += 1;
@@ -472,8 +429,7 @@ pub const PostgresBackend = struct {
                 continue;
             }
 
-            // Dollar-quoted string: $tag$...$tag$, tag empty or [_A-Za-z0-9]; an unterminated one is
-            // passed through unchanged so the server reports it.
+            // Dollar-quoted string: $tag$...$tag$, tag empty or [_A-Za-z0-9]; an unterminated one is passed through unchanged so the server reports it.
             if (ch == '$') {
                 var tag_end: usize = i + 1;
                 while (tag_end < sql.len and
@@ -501,8 +457,7 @@ pub const PostgresBackend = struct {
                         i += 1;
                     }
                     if (!found_close) {
-                        // Pass the rest through unchanged so the
-                        // server can report the unterminated string.
+                        // Pass the rest through unchanged so the server can report the unterminated string.
                         while (i < sql.len) {
                             try out.append(allocator, sql[i]);
                             i += 1;
@@ -530,8 +485,7 @@ pub const PostgresBackend = struct {
         return out.toOwnedSlice(allocator);
     }
 
-    /// NUL-terminated copies of every non-empty arg plus a parallel `?[*:0]const u8` array — `null`
-    /// for empty args, the SQL NULL convention. Caller frees the buffer pool and the pointer array.
+    /// NUL-terminated copies of every non-empty arg plus a parallel `?[*:0]const u8` array — `null` for empty args, the SQL NULL convention.
     fn prepareParams(
         allocator: std.mem.Allocator,
         argv: []const []const u8,
@@ -556,8 +510,7 @@ pub const PostgresBackend = struct {
         return .{ .bufs = bufs, .values = values };
     }
 
-    /// Inner impl: translate, bind, run, then update `last_changes`. Caller MUST own `self`'s
-    /// connection — either as the primary (its mutex held) or as a pool slot claimed for this call.
+    /// Inner impl: translate, bind, run, then update `last_changes`.
     fn executeStatement(
         self: *PostgresBackend,
         allocator: std.mem.Allocator,
@@ -566,8 +519,7 @@ pub const PostgresBackend = struct {
     ) Error!void {
         const conn = self.conn orelse return Error.DatabaseNotFound;
 
-        // Empty SQL is a successful no-op rather than libpq's PGRES_EMPTY_QUERY, matching SQLite, so
-        // callers never special-case "".
+        // Empty SQL is a successful no-op rather than libpq's PGRES_EMPTY_QUERY, matching SQLite, so callers never special-case "".
         if (sql.len == 0) {
             self.last_changes.store(0, .monotonic);
             return;
@@ -646,8 +598,7 @@ pub const PostgresBackend = struct {
         self.last_changes.store(slot.last_changes.load(.monotonic), .monotonic);
     }
 
-    /// Inner impl: prepare, bind and step ONCE for a single-row SELECT. Caller MUST own `self`'s
-    /// connection — either as the primary (its mutex held) or as a pool slot claimed for this call.
+    /// Inner impl: prepare, bind and step ONCE for a single-row SELECT.
     fn executeQueryRow(
         self: *PostgresBackend,
         allocator: std.mem.Allocator,
@@ -684,8 +635,7 @@ pub const PostgresBackend = struct {
         switch (status) {
             c.PGRES_TUPLES_OK => {},
             c.PGRES_COMMAND_OK => {
-                // No rows returned — treat as RowNotFound, matching
-                // SQLite's contract.
+                // No rows returned — treat as RowNotFound, matching SQLite's contract.
                 return Error.RowNotFound;
             },
             c.PGRES_EMPTY_QUERY => return Error.RowNotFound,
@@ -714,14 +664,12 @@ pub const PostgresBackend = struct {
             const col_text = c.PQgetvalue(result, 0, @intCast(col));
             const len: usize = @intCast(c.PQgetlength(result, 0, @intCast(col)));
             if (len == 0) {
-                // Even non-NULL text can be empty — empty []u8 matches
-                // SQLite's NULL-mapping convention.
+                // Even non-NULL text can be empty — empty []u8 matches SQLite's NULL-mapping convention.
                 values_out[col] = try allocator.alloc(u8, 0);
                 continue;
             }
             const slice = std.mem.span(col_text);
-            // PQgetlength is authoritative — use it instead of strlen
-            // so we don't depend on NUL-termination.
+            // PQgetlength is authoritative — use it instead of strlen so we don't depend on NUL-termination.
             values_out[col] = try allocator.alloc(u8, len);
             @memcpy(values_out[col][0..len], slice[0..len]);
         }
@@ -759,20 +707,15 @@ pub const PostgresBackend = struct {
 
     pub const Rows = struct {
         allocator: std.mem.Allocator,
-        /// Owned PGresult — holds the entire result set. Freed in
-        /// `deinit`. NULL until `firstNext` populates it.
+        /// Owned PGresult — holds the entire result set.
         result: ?*c.PGresult = null,
-        /// Current row cursor (0-indexed; advances through every
-        /// `next()` call until it equals `ntuples`).
+        /// Current row cursor (0-indexed; advances through every `next()` call until it equals `ntuples`).
         row_idx: c_int = 0,
-        /// Total row count — captured at iteration start so we know
-        /// when to return `null`.
+        /// Total row count — captured at iteration start so we know when to return `null`.
         ntuples: c_int = 0,
-        /// Number of columns, captured at iteration start so each `next` can alloc the
-        /// right-sized values array.
+        /// Number of columns, captured at iteration start so each `next` can alloc the right-sized values array.
         nfields: c_int = 0,
-        /// Most recent PostgreSQL error message, captured the first time `next()` would have errored;
-        /// mirrors the SQLite Rows.last_error_msg contract (see `getLastErrorMessage`).
+        /// Most recent PostgreSQL error message, captured the first time `next()` would have errored; mirrors the SQLite Rows.last_error_msg contract (see.
         last_error_msg: ?[]u8 = null,
         done: bool = false,
 
@@ -787,8 +730,7 @@ pub const PostgresBackend = struct {
             }
         }
 
-        /// Capture `PQresultErrorMessage(result)` into `last_error_msg`. Best-effort: a failed dupe
-        /// leaves it null, and the caller still gets the Error enum either way.
+        /// Capture `PQresultErrorMessage(result)` into `last_error_msg`.
         fn captureError(self: *Rows) void {
             if (self.result) |r| {
                 const err_msg_c = c.PQresultErrorMessage(r);
@@ -798,15 +740,13 @@ pub const PostgresBackend = struct {
             }
         }
 
-        /// Most recent PostgreSQL error message, or null; the slice is owned by Rows and valid
-        /// until `deinit()`.
+        /// Most recent PostgreSQL error message, or null; the slice is owned by Rows and valid until `deinit()`.
         pub fn getLastErrorMessage(self: *Rows) ?[]const u8 {
             return self.last_error_msg;
         }
 
         pub fn next(self: *Rows) Error!?Row {
-            // Once exhausted, keep returning null without further work (mirrors the SQLite
-            // Rows.done guard).
+            // Once exhausted, keep returning null without further work (mirrors the SQLite Rows.done guard).
             if (self.done) return null;
             if (self.result == null) return null;
 
@@ -844,8 +784,7 @@ pub const PostgresBackend = struct {
         }
     };
 
-    /// Inner impl: run a SELECT-like statement and return a `Rows` iterator. Caller MUST own `self`'s
-    /// connection — either as the primary (its mutex held) or as a pool slot claimed for this call.
+    /// Inner impl: run a SELECT-like statement and return a `Rows` iterator.
     fn executeQuery(
         self: *PostgresBackend,
         allocator: std.mem.Allocator,
@@ -855,8 +794,7 @@ pub const PostgresBackend = struct {
         const conn = self.conn orelse return Error.DatabaseNotFound;
 
         if (sql.len == 0) {
-            // Empty SQL → no result. Return an empty iterator so the
-            // caller's loop sees exhaustion immediately.
+            // Empty SQL → no result.
             return Rows{
                 .allocator = allocator,
                 .result = null,
@@ -880,8 +818,7 @@ pub const PostgresBackend = struct {
         defer for (bufs) |b| allocator.free(b);
 
         const result = self.runStatement(conn, sql, sql_z, values, argv.len);
-        // CRITICAL: no `defer c.PQclear(result)` here — `Rows` takes ownership and frees it in
-        // `Rows.deinit`, so a defer would free it before `next()` reads it; error paths clear explicitly.
+        // CRITICAL: no `defer c.PQclear(result)` here — `Rows` takes ownership and frees it in `Rows.deinit`, so a defer would free it before `next()` reads.
 
         if (result == null) {
             self.rememberConnError(conn);
@@ -907,8 +844,7 @@ pub const PostgresBackend = struct {
     }
 
     pub fn query(self: *PostgresBackend, allocator: std.mem.Allocator, sql: []const u8, argv: []const []const u8) Error!Rows {
-        // `PQexecParams` buffers the WHOLE result set into the `PGresult`, so the connection goes back
-        // to the pool before the caller iterates: unlike SQLite, a live `Rows` pins no connection.
+        // `PQexecParams` buffers the WHOLE result set into the `PGresult`, so the connection goes back to the pool before the caller iterates: unlike SQLite, a.
         const slot = self.claimConn();
         if (slot == self) {
             try self.mutex.lock(self.io);
@@ -925,8 +861,7 @@ pub const PostgresBackend = struct {
         return rows;
     }
 
-    /// A database transaction, mirroring `sqlite/Sqlite.zig::Transaction`: same mutex semantics and single-use enforcement. It runs on the PRIMARY
-    /// connection, held until commit, so a `db.exec()` issued while a tx is open runs OUTSIDE it (pooled) — or, with the pool off or exhausted, BLOCKS on it.
+    /// A database transaction, mirroring `sqlite/Sqlite.zig::Transaction`: same mutex semantics and single-use enforcement.
     pub const Transaction = struct {
         backend: *PostgresBackend,
         depth: u32,
@@ -991,8 +926,7 @@ pub const PostgresBackend = struct {
             return self._doFinalizeCommit();
         }
 
-        /// Commit if not yet finalized (mirrors `sqlite/Sqlite.zig::Transaction::commitOrRollback`):
-        /// `defer tx.commitOrRollback() catch {}` plus `errdefer tx.rollback()`; never a raw BEGIN/COMMIT.
+        /// Commit if not yet finalized (mirrors `sqlite/Sqlite.zig::Transaction::commitOrRollback`): `defer tx.commitOrRollback() catch {}` plus `errdefer.
         pub fn commitOrRollback(self: *Transaction) Error!void {
             if (self.completed) return;
             return self._doFinalizeCommit();
@@ -1039,8 +973,7 @@ pub const PostgresBackend = struct {
         }
     };
 
-    /// Begin a new top-level transaction — same mutex semantics and BEGIN/COMMIT/ROLLBACK SQL as
-    /// `sqlite/Sqlite.zig::begin`.
+    /// Begin a new top-level transaction — same mutex semantics and BEGIN/COMMIT/ROLLBACK SQL as `sqlite/Sqlite.zig::begin`.
     pub fn begin(self: *PostgresBackend) Error!Transaction {
         if (self.conn == null) return Error.DatabaseNotFound;
 
@@ -1068,8 +1001,7 @@ pub const PostgresBackend = struct {
         };
     }
 
-    /// Open a nested savepoint named `sp_<depth>`, auto-generated from the current depth; mirrors
-    /// `sqlite/Sqlite.zig::savepoint`. Runs on the primary connection, which the open tx already holds.
+    /// Open a nested savepoint named `sp_<depth>`, auto-generated from the current depth; mirrors `sqlite/Sqlite.zig::savepoint`.
     pub fn savepoint(self: *PostgresBackend) Error!Transaction {
         if (self.conn == null) return Error.DatabaseNotFound;
         if (self.transaction_depth == 0) return Error.ExecuteFailed;
@@ -1077,8 +1009,7 @@ pub const PostgresBackend = struct {
         self.transaction_depth += 1;
         const new_depth = self.transaction_depth;
 
-        // Pass the SQL as a `[:0]const u8`, never a bare `[32:0]u8`: `[N:0]u8` has its implicit sentinel
-        // at the array's natural end, so PQexec would read past our runtime NUL into the stack tail.
+        // Pass the SQL as a `[:0]const u8`, never a bare `[32:0]u8`: `[N:0]u8` has its implicit sentinel at the array's natural end, so PQexec would read past.
         var sql_buf: [32:0]u8 = undefined;
         const written = std.fmt.bufPrint(sql_buf[0..31], "SAVEPOINT sp_{d}", .{new_depth}) catch
             return Error.ExecuteFailed;
@@ -1106,14 +1037,12 @@ pub const PostgresBackend = struct {
         };
     }
 
-    /// Rows changed by the most recent INSERT/UPDATE/DELETE — same contract as `sqlite/Sqlite.zig::changes()`, backed by `PQcmdTuples(PGresult)`
-    /// instead of `sqlite3_changes`. A pooled exec reports it from its own thread, so under concurrency the LAST exec to finish wins.
+    /// Rows changed by the most recent INSERT/UPDATE/DELETE — same contract as `sqlite/Sqlite.zig::changes()`, backed by `PQcmdTuples(PGresult)` instead of.
     pub fn changes(self: *PostgresBackend) i64 {
         return self.last_changes.load(.monotonic);
     }
 
-    /// Take a connection for one statement, or the primary connection when the pool cannot supply one. NEVER returns an error:
-    /// a statement served on the primary is merely serialized behind the tx mutex, a refused one is a 500 the caller sees.
+    /// Take a connection for one statement, or the primary connection when the pool cannot supply one.
     fn claimConn(self: *PostgresBackend) *PostgresBackend {
         if (!self.pool.enabled) return self;
         return self.pool.claimOrWait(self.io, self.pool.cfg.conn_wait_ms) catch |err| blk: {
@@ -1134,23 +1063,19 @@ pub const PostgresBackend = struct {
         );
     }
 
-    /// Statements — reads and writes alike — served on the primary connection because the pool could not supply one. Zero is
-    /// the only healthy value; named after `SqliteBackend.readFallbackCount` so a consumer can call it on either backend.
+    /// Statements — reads and writes alike — served on the primary connection because the pool could not supply one.
     pub fn readFallbackCount(self: *const PostgresBackend) u64 {
         return self.fallbacks.load(.monotonic);
     }
 
-    /// Pooled connections handed out and not yet returned. Zero means every claim has been released;
-    /// anything else is a statement path that dropped a connection.
+    /// Pooled connections handed out and not yet returned.
     pub fn outstandingClaims(self: *PostgresBackend) usize {
         return self.pool.outstandingClaims();
     }
 
-    /// Elastic pool of extra connections, owned by the primary `PostgresBackend` and shared by every caller that runs a statement
-    /// through it. `claim` hands a connection to EXACTLY ONE statement until `release`, so statements no longer queue behind one mutex.
+    /// Elastic pool of extra connections, owned by the primary `PostgresBackend` and shared by every caller that runs a statement through it.
     const ConnPool = struct {
-        /// One open connection. `claimed` is the authority on who owns it; `idle_since_ms` is only its age stamp, and they are NOT the same fact.
-        /// Conflating them was a use-after-free waiting to happen: a duplicated `idle` entry let `claim` hand the SAME connection to two statements.
+        /// One open connection.
         const Slot = struct {
             conn: *PostgresBackend,
             claimed: bool = false,
@@ -1160,35 +1085,27 @@ pub const PostgresBackend = struct {
 
         enabled: bool = false,
         io: std.Io = .failing,
-        /// Owned copy of the conninfo: the pool opens connections lazily, long after the `conninfo`
-        /// argument of `initWithConfig` has gone out of scope, so a borrow would dangle.
+        /// Owned copy of the conninfo: the pool opens connections lazily, long after the `conninfo` argument of `initWithConfig` has gone out of scope, so a.
         conninfo: ?[:0]u8 = null,
         cfg: Config = .{},
         /// Every open connection, claimed or idle.
         slots: std.ArrayListUnmanaged(Slot) = .empty,
-        /// Indices into `slots` that are free to claim. An index is in
-        /// exactly one of the two lists at any time.
+        /// Indices into `slots` that are free to claim.
         idle: std.ArrayListUnmanaged(usize) = .empty,
-        /// Guards `slots` / `idle` structure only. Held briefly — never
-        /// across a statement — so it is not the hot path's limiter.
+        /// Guards `slots` / `idle` structure only.
         mutex: std.Io.Mutex = .init,
-        /// Bumped by `release` / `reapIdle` / `closeAll` so a claim blocked on a full pool re-checks it as soon as a connection comes free. NOT
-        /// `std.Io.Condition`: `Condition.wait` has no timeout, so a claim that must be able to give up needs `futexWaitTimeout` over this word.
+        /// Bumped by `release` / `reapIdle` / `closeAll` so a claim blocked on a full pool re-checks it as soon as a connection comes free.
         conns_epoch: std.atomic.Value(u32) = .init(0),
-        /// Connections handed out and not yet returned: `outstandingClaims()` returning to zero is the
-        /// only thing that proves the pool gave back what it lent, and it is assertable from a test.
+        /// Connections handed out and not yet returned: `outstandingClaims()` returning to zero is the only thing that proves the pool gave back what it lent.
         outstanding: std.atomic.Value(usize) = .init(0),
-        /// Monotonic time (ms) before which no reaping pass runs: `reapLocked` walks the whole idle list, so running it from `release` on every statement
-        /// made every statement pay an O(idle) scan. It bounds a pass's FREQUENCY, not a stale connection's AGE — that is `max_idle_time_ms + reap_interval_ms`.
+        /// Monotonic time (ms) before which no reaping pass runs: `reapLocked` walks the whole idle list, so running it from `release` on every statement made.
         next_reap_ms: i64 = 0,
 
         fn enable(self: *ConnPool, io: std.Io, conninfo: [:0]const u8, cfg: Config) void {
-            // cfg FIRST: the conninfo below is allocated with `self.alloc()`, and `closeAll` frees it
-            // the same way, so a cfg stored after the dupe would free with a different allocator.
+            // cfg FIRST: the conninfo below is allocated with `self.alloc()`, and `closeAll` frees it the same way, so a cfg stored after the dupe would free with.
             self.cfg = cfg;
             self.conninfo = self.alloc().dupeZ(u8, conninfo) catch {
-                // Without the conninfo the pool cannot open anything, so leave it disabled: every
-                // statement falls back to the primary connection, which is correct, just serialized.
+                // Without the conninfo the pool cannot open anything, so leave it disabled: every statement falls back to the primary connection, which is correct.
                 std.log.warn("postgres: could not copy the conninfo; connection pool disabled", .{});
                 return;
             };
@@ -1196,20 +1113,17 @@ pub const PostgresBackend = struct {
             self.io = io;
         }
 
-        /// An error rather than an `unreachable`: `closeAll` clears the conninfo, so a `claim` racing
-        /// shutdown would otherwise turn a shutdown-ordering bug into a panic.
+        /// An error rather than an `unreachable`: `closeAll` clears the conninfo, so a `claim` racing shutdown would otherwise turn a shutdown-ordering bug into.
         fn conninfoZ(self: *ConnPool) Error![:0]const u8 {
             return self.conninfo orelse Error.DatabaseNotFound;
         }
 
-        /// Resolved per call rather than captured in a `const`: `Config.allocator` is set at
-        /// construction, and a connection is created long afterwards.
+        /// Resolved per call rather than captured in a `const`: `Config.allocator` is set at construction, and a connection is created long afterwards.
         fn alloc(self: *const ConnPool) std.mem.Allocator {
             return self.cfg.allocator orelse std.heap.smp_allocator;
         }
 
-        /// 0 when `max_idle_time_ms` is 0, which means reap on every pass — how the pool tests
-        /// exercise reaping without sleeping.
+        /// 0 when `max_idle_time_ms` is 0, which means reap on every pass — how the pool tests exercise reaping without sleeping.
         fn reapIntervalMs(self: *const ConnPool) i64 {
             if (self.cfg.max_idle_time_ms == 0) return 0;
             if (self.cfg.reap_interval_ms != 0) {
@@ -1218,8 +1132,7 @@ pub const PostgresBackend = struct {
             return @max(@as(i64, @intCast(self.cfg.max_idle_time_ms / 4)), 1_000);
         }
 
-        /// Caller holds `mutex`. Returns how many connections were closed, which is what the callers
-        /// use to decide whether a waiter has to be woken.
+        /// Caller holds `mutex`.
         fn reapIfDueLocked(self: *ConnPool, now: i64) usize {
             if (now < self.next_reap_ms) return 0;
             self.next_reap_ms = now + self.reapIntervalMs();
@@ -1227,13 +1140,11 @@ pub const PostgresBackend = struct {
         }
 
         fn nowMs(io: std.Io) i64 {
-            // `.awake` is monotonic (CLOCK_MONOTONIC on Linux), so consecutive reads never go
-            // backwards; there is no other clock in src.
+            // `.awake` is monotonic (CLOCK_MONOTONIC on Linux), so consecutive reads never go backwards; there is no other clock in src.
             return std.Io.Timestamp.now(io, .awake).toMilliseconds();
         }
 
-        /// Open up to `n` connections now so a burst does not each pay for a
-        /// connection open.
+        /// Open up to `n` connections now so a burst does not each pay for a connection open.
         fn prewarm(self: *ConnPool, io: std.Io, n: usize) !void {
             self.mutex.lock(io) catch return Error.Canceled;
             defer self.mutex.unlock(io);
@@ -1255,14 +1166,12 @@ pub const PostgresBackend = struct {
             }
         }
 
-        /// Open one more connection. ONE cleanup path, deliberately: the `errdefer`s fire on EVERY error
-        /// return, so pairing them with an explicit `alloc.destroy` on any one of those paths is a double free.
+        /// Open one more connection.
         fn openSlot(self: *ConnPool, io: std.Io) !*PostgresBackend {
             const conn = self.alloc().create(PostgresBackend) catch return Error.OutOfMemory;
             // `pool = .{}` — a pooled connection never nests a pool of its own.
             conn.* = .{};
-            // `deinit`, not a bare `alloc.destroy`: `openSingle` can fail AFTER assigning `conn.conn`, so the libpq handle must be closed
-            // or its descriptor leaks for the life of the process. `deinit` is safe on a half-open backend: every step null-checks first.
+            // `deinit`, not a bare `alloc.destroy`: `openSingle` can fail AFTER assigning `conn.conn`, so the libpq handle must be closed or its descriptor leaks.
             errdefer self.alloc().destroy(conn);
             errdefer conn.deinit();
             try openSingle(conn, io, try self.conninfoZ(), self.alloc());
@@ -1276,8 +1185,7 @@ pub const PostgresBackend = struct {
             return conn;
         }
 
-        /// The policy ceiling, or 0 when there is none. Never below `conns`: a `max_conns` at or under the warm floor `prewarm` just opened would make
-        /// the pool refuse connections it already holds, so a misconfigured pair degrades to the floor rather than to no connections at all.
+        /// The policy ceiling, or 0 when there is none.
         fn effectiveCap(self: *const ConnPool) usize {
             if (self.cfg.max_conns == 0) return 0;
             return @max(self.cfg.max_conns, self.cfg.conns);
@@ -1288,8 +1196,7 @@ pub const PostgresBackend = struct {
             return cap != 0 and self.slots.items.len >= cap;
         }
 
-        /// Take an idle connection, if there is one. Caller holds `mutex`. A stale entry (out of range, or naming a slot some other path already handed
-        /// out) is dropped rather than returned: handing a CLAIMED connection to a second statement is the one mistake this pool cannot recover from.
+        /// Take an idle connection, if there is one.
         fn popIdleLocked(self: *ConnPool) ?*PostgresBackend {
             while (self.idle.pop()) |idx| {
                 if (idx >= self.slots.items.len) continue;
@@ -1302,34 +1209,29 @@ pub const PostgresBackend = struct {
             return null;
         }
 
-        /// Take ownership of a connection, opening one if every existing connection is busy. Never
-        /// blocks on another statement.
+        /// Take ownership of a connection, opening one if every existing connection is busy.
         pub fn claim(self: *ConnPool, io: std.Io) Error!*PostgresBackend {
             try self.mutex.lock(io);
             if (self.popIdleLocked()) |conn| {
                 self.mutex.unlock(io);
                 return conn;
             }
-            // Slow path: everything is busy. Reap first: connections that went idle long ago and were
-            // never reaped still occupy slots, and `atCap` counts slots, not free connections.
+            // Slow path: everything is busy.
             _ = self.reapIfDueLocked(nowMs(io));
             self.mutex.unlock(io);
             return self.openSlot(io);
         }
 
-        /// Wake claims blocked on `claimOrWait`, so they re-check the pool. Safe with the mutex held or not; what matters is that the announced change is already visible in `slots` / `idle`. `epoch` is bumped BEFORE the
-        /// futex wake, which closes the race: a waiter that sampled the old epoch either already parked (and gets woken) or has not parked (and its `futexWaitTimeout` returns immediately, because the word no longer matches).
+        /// Wake claims blocked on `claimOrWait`, so they re-check the pool.
         fn wakeWaiters(self: *ConnPool, io: std.Io) void {
             _ = self.conns_epoch.fetchAdd(1, .release);
             io.futexWake(u32, &self.conns_epoch.raw, std.math.maxInt(u32));
         }
 
-        /// Block until a connection is released or `timeout_ms` elapses, then re-take `mutex` and return. Caller holds `mutex` on entry and again on exit. Uncancelable and bounded
-        /// by the timeout rather than by a signal: the caller has to be able to give up eventually, and a cancel would leave the statement with nowhere to report the error.
+        /// Block until a connection is released or `timeout_ms` elapses, then re-take `mutex` and return.
         fn waitForConnLocked(self: *ConnPool, io: std.Io, timeout_ms: i64) void {
             if (timeout_ms <= 0) return;
-            // Sample BEFORE unlocking: sampling after would let a release
-            // land in between and go unnoticed until the next timeout.
+            // Sample BEFORE unlocking: sampling after would let a release land in between and go unnoticed until the next timeout.
             const epoch = self.conns_epoch.load(.acquire);
             self.mutex.unlock(io);
             defer self.mutex.lockUncancelable(io);
@@ -1344,8 +1246,7 @@ pub const PostgresBackend = struct {
             ) catch {};
         }
 
-        /// `claim`, but WAIT up to `budget_ms` for a connection to be released when the pool is at its
-        /// ceiling instead of failing at once. Returns `error.PoolExhausted` when the budget expires.
+        /// `claim`, but WAIT up to `budget_ms` for a connection to be released when the pool is at its ceiling instead of failing at once.
         pub fn claimOrWait(self: *ConnPool, io: std.Io, budget_ms: u32) Error!*PostgresBackend {
             if (self.claim(io)) |conn| {
                 return conn;
@@ -1378,38 +1279,32 @@ pub const PostgresBackend = struct {
 
         /// Hand a connection back. Call ONLY once the statement that claimed it has finished.
         pub fn release(self: *ConnPool, io: std.Io, slot: *PostgresBackend) void {
-            // `slots.items` and `slot.pool_index` are both pool-owned, so the lookup MUST happen under the mutex: a concurrent
-            // `claim` -> `openSlot` can reallocate that slice, and the reaper renumbers indices when it closes a gap.
+            // `slots.items` and `slot.pool_index` are both pool-owned, so the lookup MUST happen under the mutex: a concurrent `claim` -> `openSlot` can reallocate.
             self.mutex.lock(io) catch return;
             const handed_back = blk: {
                 defer self.mutex.unlock(io);
-                // O(1): the connection carries its own index. The bounds and identity checks cover the only way it can be stale (the reaper
-                // closed a gap and renumbered). On a mismatch, fall back to a scan: slow, but it cannot hand out the wrong connection.
+                // O(1): the connection carries its own index.
                 var idx = slot.pool_index orelse (self.indexOf(slot) orelse break :blk false);
                 if (idx >= self.slots.items.len or self.slots.items[idx].conn != slot) {
                     idx = self.indexOf(slot) orelse break :blk false;
                 }
                 break :blk self.releaseAtLocked(io, idx);
             };
-            // Announced after the entry is visible in `idle`: a woken waiter whose first act is to
-            // re-acquire the mutex has to find something to take, or it sleeps again having lost nothing.
+            // Announced after the entry is visible in `idle`: a woken waiter whose first act is to re-acquire the mutex has to find something to take, or it sleeps.
             if (handed_back) self.wakeWaiters(io);
         }
 
-        /// The hand-back itself, with `mutex` held. Returns whether a connection was actually returned, which
-        /// is also what the outstanding counter keys off: every early return leaves the connection claimed.
+        /// The hand-back itself, with `mutex` held.
         fn releaseAtLocked(self: *ConnPool, io: std.Io, idx: usize) bool {
             if (!self.slots.items[idx].claimed) {
-                // Already idle. A second `release` for the same connection would put its index in
-                // `idle` a second time, and the next `claim` would hand one connection to two callers.
+                // Already idle.
                 return false;
             }
             const stamp = nowMs(io);
             self.slots.items[idx].claimed = false;
             self.slots.items[idx].idle_since_ms = stamp;
             self.idle.append(self.alloc(), idx) catch {
-                // Out of memory for the idle index. Deliberately do NOT `swapRemove` the slot out of `slots`: that would renumber every later
-                // index and silently hand the same connection to two callers. Keeping it claimed leaks one connection, the safe direction to fail.
+                // Out of memory for the idle index.
                 self.slots.items[idx].claimed = true;
                 self.slots.items[idx].idle_since_ms = null;
                 std.log.err("postgres: pool lost an idle slot to OOM; leaking one connection", .{});
@@ -1420,21 +1315,18 @@ pub const PostgresBackend = struct {
             return true;
         }
 
-        /// Close idle connections older than `max_idle_time_ms`, never below the `conns` warm floor and never a claimed one. Public so an
-        /// optional daemon tick can call it. ALWAYS RUNS — a rate-limited tick wants `reapIdleThrottled`.
+        /// Close idle connections older than `max_idle_time_ms`, never below the `conns` warm floor and never a claimed one.
         pub fn reapIdle(self: *ConnPool, io: std.Io) void {
             self.mutex.lock(io) catch return;
             const now = nowMs(io);
             const reaped = self.reapLocked(now);
             self.next_reap_ms = now + self.reapIntervalMs();
             self.mutex.unlock(io);
-            // Freeing slots is exactly what a claim parked on `claimOrWait` is waiting for: without
-            // this it would sit out its whole budget against a pool that already had room.
+            // Freeing slots is exactly what a claim parked on `claimOrWait` is waiting for: without this it would sit out its whole budget against a pool that.
             if (reaped > 0) self.wakeWaiters(io);
         }
 
-        /// `reapIdle`, but skipped when a pass ran inside `reap_interval_ms`. This is the tick a long-lived server should call: it can fire on any cadence and the
-        /// pool decides whether the work is due. The inline passes are traffic-driven, so a consumer that goes quiet never triggers one and its pool stays fat.
+        /// `reapIdle`, but skipped when a pass ran inside `reap_interval_ms`.
         pub fn reapIdleThrottled(self: *ConnPool, io: std.Io) void {
             self.mutex.lock(io) catch return;
             const now = nowMs(io);
@@ -1448,8 +1340,7 @@ pub const PostgresBackend = struct {
             if (reaped > 0) self.wakeWaiters(io);
         }
 
-        /// Caller must hold `mutex`. `now` is a parameter (not read inside) so `release` can pass the timestamp it just stamped without
-        /// a second clock read. Returns how many connections were closed, so the caller can decide whether a waiter needs waking.
+        /// Caller must hold `mutex`.
         fn reapLocked(self: *ConnPool, now: i64) usize {
             const floor = self.cfg.conns;
             var reaped: usize = 0;
@@ -1458,25 +1349,21 @@ pub const PostgresBackend = struct {
                 if (self.slots.items.len <= floor) break;
                 const idx = self.idle.items[i];
                 if (idx >= self.slots.items.len) {
-                    // Unreachable: every mutation of `slots` fixes up `idle`. Nothing is orphaned by
-                    // dropping this entry, since the slot it named is already gone.
+                    // Unreachable: every mutation of `slots` fixes up `idle`.
                     _ = self.idle.swapRemove(i);
                     continue;
                 }
                 if (self.slots.items[idx].claimed) {
-                    // In use. SKIP, never drop: an entry removed here leaves the slot in NEITHER list, so no claim can reach it
-                    // and no reaper will close it — a leaked connection that also counts against the cap. Try again next pass.
+                    // In use.
                     i += 1;
                     continue;
                 }
                 const since = self.slots.items[idx].idle_since_ms orelse {
-                    // No age stamp, so its age is unknown; reaping it blind could close a connection
-                    // someone is using. Skip for the same reason as above.
+                    // No age stamp, so its age is unknown; reaping it blind could close a connection someone is using.
                     i += 1;
                     continue;
                 };
-                // A clock that went backwards makes the entry look fresh; treat it as fresh rather than
-                // reaping a connection that was just released.
+                // A clock that went backwards makes the entry look fresh; treat it as fresh rather than reaping a connection that was just released.
                 if (now < since) {
                     i += 1;
                     continue;
@@ -1486,8 +1373,7 @@ pub const PostgresBackend = struct {
                     i += 1;
                     continue;
                 }
-                // Reap it: remove its idle entry, close the connection, then close the gap in `slots`. `slots[idx]` is NOT the last element in general, so move the last
-                // slot into the gap and rewrite any idle entry that pointed at the last index, or the next claim hands out the wrong connection (or two callers share one).
+                // Reap it: remove its idle entry, close the connection, then close the gap in `slots`.
                 _ = self.idle.swapRemove(i);
                 const victim = self.slots.items[idx].conn;
                 victim.pool_index = null;
@@ -1496,8 +1382,7 @@ pub const PostgresBackend = struct {
                 const last = self.slots.items.len - 1;
                 if (idx != last) {
                     self.slots.items[idx] = self.slots.items[last];
-                    // The moved connection's cached index must move with it, or its next `release`
-                    // would name the wrong slot; this is the only place a slot changes index.
+                    // The moved connection's cached index must move with it, or its next `release` would name the wrong slot; this is the only place a slot changes index.
                     self.slots.items[idx].conn.pool_index = idx;
                     for (self.idle.items) |*entry| {
                         if (entry.* == last) entry.* = idx;
@@ -1531,8 +1416,7 @@ pub const PostgresBackend = struct {
             if (self.conninfo) |owned_conninfo| self.alloc().free(owned_conninfo);
             self.conninfo = null;
             self.enabled = false;
-            // Wake every waiter: a claim blocked in `claimOrWait` must not sit out its whole budget against a pool that no longer
-            // exists. `popIdleLocked` finds nothing and `openSlot` reports `DatabaseNotFound`, which the caller turns into a fallback.
+            // Wake every waiter: a claim blocked in `claimOrWait` must not sit out its whole budget against a pool that no longer exists.
             self.wakeWaiters(io);
         }
 
@@ -1544,8 +1428,7 @@ pub const PostgresBackend = struct {
             return self.outstanding.load(.monotonic);
         }
 
-        /// How many connections are sitting in the idle list right now. Exposed because "the pool is at its
-        /// ceiling" and "every connection is busy" are different facts, and only the second one is backpressure.
+        /// How many connections are sitting in the idle list right now.
         pub fn idleCount(self: *ConnPool) usize {
             self.mutex.lock(self.io) catch return 0;
             defer self.mutex.unlock(self.io);

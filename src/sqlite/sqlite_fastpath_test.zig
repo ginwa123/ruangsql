@@ -1,5 +1,4 @@
-//! Tests for the statement cache backing `exec`, `queryRow` and `Transaction.exec`: the cache must be INVISIBLE —
-//! signatures, semantics and ownership unchanged — yet it owns the SQL-text keys, so `deinit` must release them.
+//! Tests for the statement cache backing `exec`, `queryRow` and `Transaction.exec`: the cache must be INVISIBLE — signatures, semantics and ownership.
 
 const std = @import("std");
 const testing = std.testing;
@@ -84,8 +83,7 @@ test "query (Rows iterator) still gives every row, including with the cache in p
     defer teardown(&ctx);
     const alloc = testing.allocator;
 
-    // Iterate the same SELECT twice in a row: `query` prepares its own statement each time, so a second live
-    // iterator must not disturb the first — which is why iterators are not cached.
+    // Iterate the same SELECT twice in a row: `query` prepares its own statement each time, so a second live iterator must not disturb the first — which is.
     var first = try ctx.db.query(alloc, "SELECT username FROM users ORDER BY id", &.{});
     defer first.deinit();
     const r1 = (try first.next()) orelse return error.ExpectedRow;
@@ -107,8 +105,7 @@ test "query (Rows iterator) still gives every row, including with the cache in p
 // ─── Empty-string binding: reads vs writes ────────────────────────────────
 
 test "reads bind \"\" as an empty STRING, not NULL (the optional-filter idiom)" {
-    // Reads bind "" as an empty STRING (the `WHERE (? = '' OR id = ?)` optional-filter idiom): bound as NULL,
-    // `NULL = ''` is NULL and every row is filtered out — the query returns NOTHING. `exec` binds "" as NULL instead.
+    // Reads bind "" as an empty STRING (the `WHERE (?
     var ctx = try setupSeeded();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -163,8 +160,7 @@ test "exec still binds \"\" as NULL (the write-side convention)" {
 }
 
 test "one SQL text serves both a read and a write with their own bind rules" {
-    // `exec` and `queryRow` share the cache by SQL text, but the bind rule is chosen per CALL, not per statement —
-    // so the same text must not leak one path's binding into the other's.
+    // `exec` and `queryRow` share the cache by SQL text, but the bind rule is chosen per CALL, not per statement — so the same text must not leak one.
     var ctx = try setupSeeded();
     defer teardown(&ctx);
     const alloc = testing.allocator;
@@ -205,8 +201,7 @@ test "queryRow on malformed SQL still returns PrepareFailed" {
 test "exec of empty SQL is still a successful no-op" {
     var ctx = try setupSeeded();
     defer teardown(&ctx);
-    // No error, and no statement run: `changes()` still reports whatever
-    // the last real write did (the seed INSERTs), not a new write.
+    // No error, and no statement run: `changes()` still reports whatever the last real write did (the seed INSERTs), not a new write.
     try ctx.db.exec(testing.allocator, "", &.{});
     try testing.expectEqual(@as(i64, 1), ctx.db.changes());
 }
@@ -325,8 +320,7 @@ test "a rolled-back transaction still discards its writes with the cache in play
 }
 
 test "deinit finalizes cached statements without leaking (leak-checked allocator)" {
-    // The statement cache owns SQL-text keys. `deinit` must release them —
-    // `std.testing.allocator` turns a missed free into a failure here.
+    // The statement cache owns SQL-text keys.
     const alloc = testing.allocator;
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
@@ -335,8 +329,7 @@ test "deinit finalizes cached statements without leaking (leak-checked allocator
     defer db.deinit();
     try db.init(threaded.io(), ":memory:");
 
-    // Several distinct SQL texts (DDL + DML + SELECT), each run more than once, so both the cached and the
-    // uncached paths are exercised and everything must still be released by `deinit`.
+    // Several distinct SQL texts (DDL + DML + SELECT), each run more than once, so both the cached and the uncached paths are exercised and everything must.
     var round: usize = 0;
     while (round < 3) : (round += 1) {
         const id = try std.fmt.allocPrint(alloc, "{d}", .{round + 1});

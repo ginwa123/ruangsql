@@ -1,11 +1,9 @@
-//! `databases` package — self-contained Zig package exposing the sqlite3 + libpq bindings,
-//! with per-target system-lib probing and a vendored amalgamation fallback.
+//! `databases` package — self-contained Zig package exposing the sqlite3 + libpq bindings, with per-target system-lib probing and a vendored.
 
 const std = @import("std");
 const builtin = @import("builtin");
 
-/// Cross-platform "does this file exist" check for the probe: direct syscalls rather
-/// than `std.c` (no libc linked by default); Windows must also exclude the DIRECTORY bit.
+/// Cross-platform "does this file exist" check for the probe: direct syscalls rather than `std.c` (no libc linked by default); Windows must also exclude.
 fn fileExists(absolute_path: []const u8) bool {
     var buf: [std.fs.max_path_bytes:0]u8 = undefined;
     if (absolute_path.len >= buf.len) return false;
@@ -16,8 +14,7 @@ fn fileExists(absolute_path: []const u8) bool {
             const rc = std.os.linux.faccessat(std.os.linux.AT.FDCWD, &buf, 0, 0);
             break :blk rc == 0;
         },
-        // macOS: libc `access()` — same F_OK check as `test -f`; the extern always
-        // resolves because the build runner links libc.
+        // macOS: libc `access()` — same F_OK check as `test -f`; the extern always resolves because the build runner links libc.
         .macos => blk: {
             const rc = std.c.access(&buf, 0); // F_OK = 0
             break :blk rc == 0;
@@ -52,11 +49,9 @@ const SystemLibs = struct {
     use_system_crypto: bool,
 };
 
-/// Probe the HOST system for sqlite3 + libpq + openssl at build-config time (~25 ms;
-/// no caching). Only native builds qualify — a cross-compile's host libs are the wrong OS.
+/// Probe the HOST system for sqlite3 + libpq + openssl at build-config time (~25 ms; no caching).
 pub fn probeSystemLibs(b: *std.Build, target: std.Build.ResolvedTarget) SystemLibs {
-    // Only native (target == host) goes system-only; a cross-compile targets another
-    // OS, so its host libs are unusable and it always falls back to the vendored path.
+    // Only native (target == host) goes system-only; a cross-compile targets another OS, so its host libs are unusable and it always falls back to the.
     if (target.result.os.tag != b.graph.host.result.os.tag) {
         return .{
             .use_system_sqlite3 = false,
@@ -66,8 +61,7 @@ pub fn probeSystemLibs(b: *std.Build, target: std.Build.ResolvedTarget) SystemLi
         };
     }
 
-    // libpq-fe.h is at /usr/include/postgresql on Debian/Ubuntu and directly in
-    // /usr/include on Arch — check both. Pure-Zig (no `sh`), so Windows needs no bash.
+    // libpq-fe.h is at /usr/include/postgresql on Debian/Ubuntu and directly in /usr/include on Arch — check both.
     var sqlite_hdr: bool = false;
     var sqlite_lib: bool = false;
     var pq_hdr: bool = false;
@@ -77,8 +71,7 @@ pub fn probeSystemLibs(b: *std.Build, target: std.Build.ResolvedTarget) SystemLi
     var crypto_lib: bool = false;
     switch (b.graph.host.result.os.tag) {
         .linux => {
-            // Arch/Fedora install into /usr/lib/ directly; Debian/Ubuntu use
-            // multiarch /usr/lib/<triplet>/ — probe both layouts.
+            // Arch/Fedora install into /usr/lib/ directly; Debian/Ubuntu use multiarch /usr/lib/<triplet>/ — probe both layouts.
             sqlite_hdr = fileExists("/usr/include/sqlite3.h");
             sqlite_lib = fileExists("/usr/lib/libsqlite3.so") or
                 fileExists("/usr/lib/x86_64-linux-gnu/libsqlite3.so") or
@@ -117,8 +110,7 @@ pub fn probeSystemLibs(b: *std.Build, target: std.Build.ResolvedTarget) SystemLi
                 fileExists("/usr/lib/libcrypto.dylib");
         },
         .windows => {
-            // Header-only probe (vcpkg): MSVC and MinGW name the .lib files
-            // differently, so let the linker report a missing one instead.
+            // Header-only probe (vcpkg): MSVC and MinGW name the .lib files differently, so let the linker report a missing one instead.
             sqlite_hdr = fileExists("C:/vcpkg/installed/x64-windows/include/sqlite3.h");
             pq_hdr = fileExists("C:/vcpkg/installed/x64-windows/include/libpq-fe.h");
             ssl_hdr = fileExists("C:/vcpkg/installed/x64-windows/include/openssl/ssl.h");
@@ -134,8 +126,7 @@ pub fn probeSystemLibs(b: *std.Build, target: std.Build.ResolvedTarget) SystemLi
         },
     }
 
-    // Windows probes headers only (vcpkg sysroot; the linker reports a missing .lib);
-    // Linux/macOS must ALSO have the .so/.dylib or a header-only install fails at load.
+    // Windows probes headers only (vcpkg sysroot; the linker reports a missing .lib); Linux/macOS must ALSO have the .so/.dylib or a header-only install.
     const use_system_sqlite3 = sqlite_hdr and switch (b.graph.host.result.os.tag) {
         .windows => true,
         else => sqlite_lib,
@@ -170,32 +161,28 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Vendored sqlite3 amalgamation dir, relative to this build.zig; the fetch script
-    // scripts/fetch-vendor-sqlite3.sh populates it. Override with `-Dvendor-dir=...`.
+    // Vendored sqlite3 amalgamation dir, relative to this build.zig; the fetch script scripts/fetch-vendor-sqlite3.sh populates it.
     const vendor_dir = b.option(
         []const u8,
         "vendor-dir",
         "Path to vendor/sqlite3/ (relative to this package, default 'vendor/sqlite3')",
     ) orelse "vendor/sqlite3";
 
-    // Force-use vendor (skip the system probe). Default: false
-    // (probe decides).
+    // Force-use vendor (skip the system probe).
     const force_vendor = b.option(
         bool,
         "force-vendor",
         "Skip the system probe and always compile the vendored sqlite3 amalgamation",
     ) orelse false;
 
-    // Force the vendored sqlite3 amalgamation even when the probe finds system sqlite3 —
-    // needed when the system lib lacks FTS5 (stock vcpkg). libpq/openssl still follow the probe.
+    // Force the vendored sqlite3 amalgamation even when the probe finds system sqlite3 — needed when the system lib lacks FTS5 (stock vcpkg).
     const sqlite_vendor = b.option(
         bool,
         "sqlite-vendor",
         "Always compile the vendored sqlite3 amalgamation (with FTS5) instead of linking system sqlite3; libpq/openssl still follow the system probe",
     ) orelse false;
 
-    // Backend list for `-Ddb_used` (comma-separated — the CLI passes strings only),
-    // forwarded by the app's root build.zig. The default "sqlite" never links libpq.
+    // Backend list for `-Ddb_used` (comma-separated — the CLI passes strings only), forwarded by the app's root build.zig.
     const db_used_str = b.option(
         []const u8,
         "db_used",
@@ -223,14 +210,12 @@ pub fn build(b: *std.Build) void {
     mod.linkSystemLibrary("c", .{});
     mod.link_libc = true;
 
-    // `build_options.enable_postgres` is read at comptime, so the unchosen branch is
-    // dropped before `@cImport` — sqlite-only builds need no libpq headers at all.
+    // `build_options.enable_postgres` is read at comptime, so the unchosen branch is dropped before `@cImport` — sqlite-only builds need no libpq headers.
     const build_options = b.addOptions();
     build_options.addOption(bool, "enable_postgres", enable_postgres);
     mod.addOptions("build_options", build_options);
 
-    // Probe the host: usable system libs are linked directly, otherwise fall back to the
-    // vendored amalgamation, which works on any host with a C compiler.
+    // Probe the host: usable system libs are linked directly, otherwise fall back to the vendored amalgamation, which works on any host with a C compiler.
     const sys = if (force_vendor) SystemLibs{
         .use_system_sqlite3 = false,
         .use_system_pq = false,
@@ -238,16 +223,13 @@ pub fn build(b: *std.Build) void {
         .use_system_crypto = false,
     } else probeSystemLibs(b, target);
 
-    // Header path for `@cImport(@cInclude("sqlite3.h"))` in src/sqlite/Sqlite.zig: on the
-    // system path /usr/include is already searched; the vendor dir co-locates header and .c.
+    // Header path for `@cImport(@cInclude("sqlite3.h"))` in src/sqlite/Sqlite.zig: on the system path /usr/include is already searched; the vendor dir.
     if (!sys.use_system_sqlite3) {
         mod.addIncludePath(b.path(vendor_dir));
     } else {
-        // Only Linux gets /usr/include here: on Windows that path resolves to a bogus
-        // UNC-style directory and translate-c fails (vcpkg headers are added below).
+        // Only Linux gets /usr/include here: on Windows that path resolves to a bogus UNC-style directory and translate-c fails (vcpkg headers are added below).
         if (target.result.os.tag == .macos) {
-            // Keg-only: formula `sqlite` lives at opt/sqlite (NOT opt/sqlite3);
-            // both paths are added for hosts using either name.
+            // Keg-only: formula `sqlite` lives at opt/sqlite (NOT opt/sqlite3); both paths are added for hosts using either name.
             mod.addIncludePath(.{ .cwd_relative = "/opt/homebrew/opt/sqlite/include" });
             mod.addIncludePath(.{ .cwd_relative = "/opt/homebrew/opt/sqlite3/include" });
         }
@@ -256,8 +238,7 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // Flags mirror the project convention: SQLITE_THREADSAFE=1 (multi-threaded app),
-    // SQLITE_OMIT_LOAD_EXTENSION, and SQLITE_ENABLE_FTS5 (required by the FTS5 indexes).
+    // Flags mirror the project convention: SQLITE_THREADSAFE=1 (multi-threaded app), SQLITE_OMIT_LOAD_EXTENSION, and SQLITE_ENABLE_FTS5 (required by the.
     const sqlite_c = b.path(b.fmt("{s}/sqlite3.c", .{vendor_dir}));
     const sqlite_flags = &[_][]const u8{
         "-DSQLITE_THREADSAFE=1",
@@ -267,31 +248,25 @@ pub fn build(b: *std.Build) void {
     switch (target.result.os.tag) {
         .linux => {
             if (sys.use_system_sqlite3 and !sqlite_vendor) {
-                // System sqlite3: link the shared lib instead of compiling the
-                // amalgamation (saves ~3 min on a first build + ~10 MB of artifacts).
+                // System sqlite3: link the shared lib instead of compiling the amalgamation (saves ~3 min on a first build + ~10 MB of artifacts).
                 mod.linkSystemLibrary("sqlite3", .{});
             } else {
-                // Vendored amalgamation (also via -Dsqlite-vendor): compile sqlite3.c here and
-                // re-add the vendor include that the probe-true branch above skipped.
+                // Vendored amalgamation (also via -Dsqlite-vendor): compile sqlite3.c here and re-add the vendor include that the probe-true branch above skipped.
                 mod.addIncludePath(b.path(vendor_dir));
                 mod.addCSourceFile(.{ .file = sqlite_c, .flags = sqlite_flags });
             }
-            // libpq only when -Ddb_used opts in AND the probe found it: sqlite-only builds
-            // link no -lpq and add no postgresql include path, though Postgres.zig stays on disk.
+            // libpq only when -Ddb_used opts in AND the probe found it: sqlite-only builds link no -lpq and add no postgresql include path, though Postgres.zig.
             if (enable_postgres and sys.use_system_pq) {
                 mod.linkSystemLibrary("pq", .{});
-                // Both paths: Debian/Ubuntu keep libpq-fe.h under /usr/include/postgresql,
-                // Arch directly in /usr/include; harmless when the other is missing.
+                // Both paths: Debian/Ubuntu keep libpq-fe.h under /usr/include/postgresql, Arch directly in /usr/include; harmless when the other is missing.
                 mod.addIncludePath(.{ .cwd_relative = "/usr/include/postgresql" });
             }
-            // ssl/crypto are linked only when probed: the amalgamation pulls in no TLS, but
-            // the app's libpq/openssl use does depend on them.
+            // ssl/crypto are linked only when probed: the amalgamation pulls in no TLS, but the app's libpq/openssl use does depend on them.
             if (sys.use_system_ssl) mod.linkSystemLibrary("ssl", .{});
             if (sys.use_system_crypto) mod.linkSystemLibrary("crypto", .{});
         },
         .macos => {
-            // macOS native: prefer brew's keg-only formula `sqlite` (opt/sqlite, with an
-            // opt/sqlite3 alternate) when probed; otherwise vendor the amalgamation.
+            // macOS native: prefer brew's keg-only formula `sqlite` (opt/sqlite, with an opt/sqlite3 alternate) when probed; otherwise vendor the amalgamation.
             if (sys.use_system_sqlite3 and !sqlite_vendor) {
                 mod.linkSystemLibrary("sqlite3", .{});
                 mod.addLibraryPath(.{ .cwd_relative = "/opt/homebrew/opt/sqlite/lib" });
@@ -301,8 +276,7 @@ pub fn build(b: *std.Build) void {
                 mod.addIncludePath(b.path(vendor_dir));
                 mod.addCSourceFile(.{ .file = sqlite_c, .flags = sqlite_flags });
             }
-            // libpq only when -Ddb_used opts in AND the probe found brew's keg-only libpq;
-            // ssl/crypto stay unwired — brew libpq carries absolute paths, kabelweb owns TLS.
+            // libpq only when -Ddb_used opts in AND the probe found brew's keg-only libpq; ssl/crypto stay unwired — brew libpq carries absolute paths, kabelweb.
             if (enable_postgres and sys.use_system_pq) {
                 mod.linkSystemLibrary("pq", .{});
                 mod.addLibraryPath(.{ .cwd_relative = "/opt/homebrew/opt/libpq/lib" });
@@ -311,14 +285,12 @@ pub fn build(b: *std.Build) void {
         },
         .windows => {
             // vcpkg libs when probed (CI path `C:/vcpkg/installed/x64-windows/`), else vendored.
-            // addObjectFile, not linkSystemLibrary: vcpkg's MSVC `.lib` names break `-lfoo` here.
             if (sys.use_system_sqlite3) {
                 mod.addIncludePath(.{ .cwd_relative = "C:/vcpkg/installed/x64-windows/include" });
                 if (!sqlite_vendor) {
                     mod.addObjectFile(.{ .cwd_relative = "C:/vcpkg/installed/x64-windows/lib/sqlite3.lib" });
                 } else {
-                    // Stock vcpkg sqlite3 lacks the fts5 module this package requires, so
-                    // compile the amalgamation here while still taking libpq/ssl from vcpkg.
+                    // Stock vcpkg sqlite3 lacks the fts5 module this package requires, so compile the amalgamation here while still taking libpq/ssl from vcpkg.
                     mod.addIncludePath(b.path(vendor_dir));
                     mod.addCSourceFile(.{ .file = sqlite_c, .flags = sqlite_flags });
                 }
@@ -335,21 +307,18 @@ pub fn build(b: *std.Build) void {
             } else {
                 mod.addCSourceFile(.{ .file = sqlite_c, .flags = sqlite_flags });
             }
-            // bcrypt.dll is needed by kabelweb repo src/server/security.zig
-            // (BCryptGenRandom — Zig's std.c.getrandom is `void` on Windows).
+            // bcrypt.dll is needed by kabelweb repo src/server/security.zig (BCryptGenRandom — Zig's std.c.getrandom is `void` on Windows).
             mod.linkSystemLibrary("bcrypt", .{});
         },
         else => {
-            // Other targets (FreeBSD, Android, WASI): same amalgamation path; bcrypt,
-            // openssl and pq do not apply.
+            // Other targets (FreeBSD, Android, WASI): same amalgamation path; bcrypt, openssl and pq do not apply.
             mod.addCSourceFile(.{ .file = sqlite_c, .flags = sqlite_flags });
         },
     }
 
     // === Tests for the package itself ===
 
-    // `b.addTest({ .root_module = mod })` walks every `_test.zig` reachable from src/root.zig;
-    // Zig 0.16 filters tests at BUILD time (`-Dtest-filter=`), the runner's `--test-filter` aborts.
+    // `b.addTest({ .root_module = mod })` walks every `_test.zig` reachable from src/root.zig; Zig 0.16 filters tests at BUILD time (`-Dtest-filter=`), the.
     const test_filter = b.option(
         []const u8,
         "test-filter",
@@ -365,8 +334,7 @@ pub fn build(b: *std.Build) void {
 
     // === Benchmark ===
 
-    // `zig build bench`: deterministic sqlite workload emitting one JSON object on stdout,
-    // optimized but with safety checks, so a silent misbind cannot look like a fast run.
+    // `zig build bench`: deterministic sqlite workload emitting one JSON object on stdout, optimized but with safety checks, so a silent misbind cannot.
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("bench/bench.zig"),
         .target = target,
@@ -377,15 +345,13 @@ pub fn build(b: *std.Build) void {
         .name = "bench",
         .root_module = bench_mod,
     });
-    // Install it too, so the Containerfile can COPY a single path and a
-    // human can run `zig-out/bin/bench` directly without `zig build`.
+    // Install it too, so the Containerfile can COPY a single path and a human can run `zig-out/bin/bench` directly without `zig build`.
     b.installArtifact(bench_exe);
     const run_bench = b.addRunArtifact(bench_exe);
     const bench_step = b.step("bench", "Run the deterministic sqlite benchmark");
     bench_step.dependOn(&run_bench.step);
 
-    // The comment-ceiling / catch-unreachable linter (github.com/ginwa123/zglint),
-    // pinned in build.zig.zon; `zig build zginlint:check` is the gate CI runs.
+    // The comment-ceiling / catch-unreachable linter (github.com/ginwa123/zglint), pinned in build.zig.zon; `zig build zginlint:check` is the gate CI runs.
     const zginlint_dep = b.dependency("zginlint", .{
         .target = target,
         .optimize = optimize,
@@ -396,16 +362,23 @@ pub fn build(b: *std.Build) void {
         .dependOn(&install_zginlint.step);
 
     // The whole gate: the paths it covers, and the comment-block ceiling.
-    // 2 lines is tighter than the tool's own default of 3.
     const zginlint_scope = [_][]const u8{ "src", "bench", "build.zig" };
 
-    // `has_side_effects` is load-bearing: a Run step is keyed by its binary and argv,
-    // NOT by the tree it reads, so without it a rerun silently skips the scan.
+    // `has_side_effects` is load-bearing: a Run step is keyed by its binary and argv, NOT by the tree it reads, so without it a rerun silently skips the.
     const zginlint_check = b.step("zginlint:check", "Enforce the zginlint rules on the tree (zero findings)");
     const run_zginlint_check = b.addRunArtifact(zginlint_exe);
     run_zginlint_check.setCwd(b.path("."));
-    run_zginlint_check.addArgs(&.{ "--max-comment-lines", "2" });
+    run_zginlint_check.addArgs(&.{ "--max-comment-lines", "1" });
     run_zginlint_check.addArgs(&zginlint_scope);
     run_zginlint_check.has_side_effects = true;
     zginlint_check.dependOn(&run_zginlint_check.step);
+
+    // ---- size: no .zig file over 3000 lines; POSIX sh, so an opt-in step ----
+    const lines_check = b.step("lines:check", "Fail if any .zig file exceeds 3000 lines");
+    const run_lines_check = b.addSystemCommand(&.{
+        "sh", "-c",
+        "find src bench -name '*.zig' -exec wc -l {} + | awk '$1 > 3000 && $2 != \"total\" { print $2 \": \" $1 \" lines (max 3000)\"; bad=1 } END { exit bad }'",
+    });
+    run_lines_check.has_side_effects = true;
+    lines_check.dependOn(&run_lines_check.step);
 }

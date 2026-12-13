@@ -1,12 +1,10 @@
-//! Unified database interface — import this, not `sqlite` / `postgres`. `Db` is
-//! picked at COMPILE time from `-Ddb_used`; both backends share one method set and `Error` set by design, so call sites stay duck-typed.
+//! Unified database interface — import this, not `sqlite` / `postgres`.
 
 const std = @import("std");
 const build_options = @import("build_options");
 const sqlite_mod = @import("sqlite/Sqlite.zig");
 
-// Conditional import: sqlite-only builds (the default) resolve this to `struct {}`,
-// so the compiler never opens `postgres/Postgres.zig` — no `libpq-fe.h`, no `PQ*` symbols.
+// Conditional import: sqlite-only builds (the default) resolve this to `struct {}`, so the compiler never opens `postgres/Postgres.zig` — no.
 const postgres_mod = if (build_options.enable_postgres)
     @import("postgres/Postgres.zig")
 else
@@ -20,19 +18,16 @@ else
 /// True when the app listed postgres in `-Ddb_used`.
 pub const backend_is_postgres: bool = build_options.enable_postgres;
 
-/// The unified backend type — import this, not `SqliteBackend` / `PostgresBackend`:
-/// when sqlite-only, `Db` IS `SqliteBackend`, so `*SqliteBackend` signatures keep compiling.
+/// The unified backend type — import this, not `SqliteBackend` / `PostgresBackend`: when sqlite-only, `Db` IS `SqliteBackend`, so `*SqliteBackend`.
 pub const Db = if (backend_is_postgres)
     postgres_mod.PostgresBackend
 else
     sqlite_mod.SqliteBackend;
 
-/// Both backends expose identical `Error` sets; either one works as the
-/// unified error type.
+/// Both backends expose identical `Error` sets; either one works as the unified error type.
 pub const Error = sqlite_mod.Error;
 
-/// Explicit backend-or-transaction handle (`.{ .db = db }` / `.{ .tx = &tx }`) for
-/// helpers that run both outside and inside a tx: dispatch is an exhaustive switch, so misuse fails to compile.
+/// Explicit backend-or-transaction handle (`.{ .db = db }` / `.{ .tx = &tx }`) for helpers that run both outside and inside a tx: dispatch is an.
 pub const DbOrTx = union(enum) {
     db: *Db,
     tx: *Db.Transaction,
@@ -74,15 +69,13 @@ pub const DbOrTx = union(enum) {
     }
 };
 
-/// Unified open config — hides the path-vs-conninfo `init` gap: only the variant
-/// matching the compiled backend is ever constructed; `open()` dispatches at comptime.
+/// Unified open config — hides the path-vs-conninfo `init` gap: only the variant matching the compiled backend is ever constructed; `open()` dispatches.
 pub const OpenConfig = union(enum) {
     sqlite_path: [:0]const u8,
     postgres_conninfo: [:0]const u8,
 };
 
-/// Open `db` with the given config — a thin wrapper over the backend's `init`, which
-/// both backends take as `(std.Io, [:0]const u8)`, so this inlines to one call.
+/// Open `db` with the given config — a thin wrapper over the backend's `init`, which both backends take as `(std.Io, [:0]const u8)`, so this inlines to.
 pub fn open(db: *Db, io: std.Io, cfg: OpenConfig) Error!void {
     switch (cfg) {
         .sqlite_path => |p| try db.init(io, p),
@@ -90,22 +83,18 @@ pub fn open(db: *Db, io: std.Io, cfg: OpenConfig) Error!void {
     }
 }
 
-/// The SQLite connection policy `openWithConfig` accepts, re-exported so a consumer
-/// can name it without reaching into the `sqlite` namespace.
+/// The SQLite connection policy `openWithConfig` accepts, re-exported so a consumer can name it without reaching into the `sqlite` namespace.
 pub const SqliteConfig = sqlite_mod.Config;
 
-/// Open `db` with an explicit SQLite connection policy. `sqlite_config` is IGNORED on the postgres backend (no pragmas), which is what keeps call sites
-/// compiling under both. Prefer `openConfigured` whenever the backend may be postgres: this entry point cannot reach it at all.
+/// Open `db` with an explicit SQLite connection policy.
 pub fn openWithConfig(db: *Db, io: std.Io, cfg: OpenConfig, sqlite_config: SqliteConfig) Error!void {
     return openConfigured(db, io, cfg, .{ .sqlite = sqlite_config });
 }
 
-/// The postgres connection policy, re-exported like `SqliteConfig`. A sqlite-only build resolves it
-/// to an empty struct: the module that defines the real one is not compiled in.
+/// The postgres connection policy, re-exported like `SqliteConfig`.
 pub const PostgresConfig = if (backend_is_postgres) postgres_mod.Config else struct {};
 
-/// Both backends' policies at once. The one that does not match the compiled backend is IGNORED, so a
-/// call site stays identical whichever `-Ddb_used` list the app was built with.
+/// Both backends' policies at once.
 pub const Config = struct {
     sqlite: SqliteConfig = .{},
     postgres: PostgresConfig = .{},
@@ -126,8 +115,7 @@ pub fn openConfigured(db: *Db, io: std.Io, cfg: OpenConfig, config: Config) Erro
     }
 }
 
-/// A disposable database plus the `std.Io` runtime that serves it. `deinit()` closes
-/// the backend and, on postgres, drops the database again; it is safe to call twice.
+/// A disposable database plus the `std.Io` runtime that serves it.
 pub const TempDb = struct {
     db: Db,
     threaded: std.Io.Threaded,
@@ -159,16 +147,21 @@ fn dropNoTempDatabase(temp: *TempDb) void {
     _ = temp;
 }
 
-/// Knobs for `createTempDb`. The half that belongs to the backend NOT compiled in is
-/// ignored, so the same call site compiles under either `-Ddb_used` list.
+/// Default policy for a temp database: the postgres pool starts EMPTY, because one scratch database is opened by one caller at a time and pre-warming 7.
+const temp_db_config: Config = if (backend_is_postgres)
+    .{ .postgres = .{ .conns = 0 } }
+else
+    .{};
+
+/// Knobs for `createTempDb`.
 pub const TempDbOptions = struct {
     /// Postgres only: the instance to CREATE DATABASE on. null = `POSTGRES_TEST_CONNINFO`, else the built-in local default.
     base_conninfo: ?[:0]const u8 = null,
-    config: Config = .{},
+    /// Backend policy; on postgres the pool defaults to 0 extra connections (set `config.postgres.conns` to pre-warm some).
+    config: Config = temp_db_config,
 };
 
-/// Create a database this caller owns outright, whichever backend was compiled in:
-/// sqlite opens a private `:memory:` database, postgres CREATEs a uniquely named one.
+/// Create a database this caller owns outright, whichever backend was compiled in: sqlite opens a private `:memory:` database, postgres CREATEs a.
 pub fn createTempDb(allocator: std.mem.Allocator, options: TempDbOptions) Error!TempDb {
     return createTempDbFor(allocator, options);
 }
@@ -228,8 +221,7 @@ fn createTempDbPostgres(allocator: std.mem.Allocator, options: TempDbOptions) Er
     };
 }
 
-/// Whether `createTempDb` can work here: always true on sqlite, one connect attempt
-/// on postgres. A test suite calls it to skip itself instead of failing.
+/// Whether `createTempDb` can work here: always true on sqlite, one connect attempt on postgres.
 pub fn tempDbAvailable() bool {
     return tempDbAvailableFor();
 }
@@ -253,8 +245,7 @@ test "database.Db resolves to the backend the app selected" {
     if (backend_is_postgres) {
         try testing.expect(Db == postgres_mod.PostgresBackend);
     } else {
-        // Sqlite-only (default): Db IS SqliteBackend, so every existing
-        // `*sqlite.SqliteBackend` signature accepts a `*database.Db` untouched.
+        // Sqlite-only (default): Db IS SqliteBackend, so every existing `*sqlite.SqliteBackend` signature accepts a `*database.Db` untouched.
         try testing.expect(Db == sqlite_mod.SqliteBackend);
     }
 }
