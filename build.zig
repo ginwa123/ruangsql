@@ -271,6 +271,40 @@ pub fn build(b: *std.Build) void {
         "-DSQLITE_OMIT_LOAD_EXTENSION",
         "-DSQLITE_ENABLE_FTS5",
     };
+
+    // Zig 0.17 removed @cImport: translate the C headers into imported modules.
+    const sqlite_translate = b.addTranslateC(.{
+        .root_source_file = b.path("src/sqlite_c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    sqlite_translate.addIncludePath(b.path(vendor_dir));
+    if (target.result.os.tag == .macos) {
+        sqlite_translate.addIncludePath(.{ .cwd_relative = "/opt/homebrew/opt/sqlite/include" });
+        sqlite_translate.addIncludePath(.{ .cwd_relative = "/opt/homebrew/opt/sqlite3/include" });
+    }
+    if (target.result.os.tag == .windows) {
+        sqlite_translate.addIncludePath(.{ .cwd_relative = "C:/vcpkg/installed/x64-windows/include" });
+    }
+    mod.addImport("sqlite3", sqlite_translate.createModule());
+
+    if (enable_postgres) {
+        const pq_translate = b.addTranslateC(.{
+            .root_source_file = b.path("src/pq_c.h"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        switch (target.result.os.tag) {
+            .linux => pq_translate.addIncludePath(.{ .cwd_relative = "/usr/include/postgresql" }),
+            .macos => pq_translate.addIncludePath(.{ .cwd_relative = "/opt/homebrew/opt/libpq/include" }),
+            .windows => pq_translate.addIncludePath(.{ .cwd_relative = "C:/vcpkg/installed/x64-windows/include" }),
+            else => {},
+        }
+        mod.addImport("pq", pq_translate.createModule());
+    }
+
     switch (target.result.os.tag) {
         .linux => {
             if (sys.use_system_sqlite3 and !sqlite_vendor) {

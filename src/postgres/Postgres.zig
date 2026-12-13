@@ -58,7 +58,7 @@ pub const FALLBACK_LOG_INTERVAL_MS: i64 = 60_000;
 pub const PostgresBackend = struct {
     /// libpq C bindings, `pub` so tests can open the admin connection that `CREATE DATABASE`s the target (see `postgres_test.zig`); resolved lazily at first.
     pub const c = if (builtin.os.tag == .linux)
-        @cImport(@cInclude("libpq-fe.h"))
+        @import("pq")
     else
         // Manual declarations for macOS/Windows (only the signatures we use); a non-Linux build must add libpq's include path in build.zig —.
         struct {
@@ -1113,7 +1113,7 @@ pub const PostgresBackend = struct {
         fn enable(self: *ConnPool, io: std.Io, conninfo: [:0]const u8, cfg: Config) void {
             // cfg FIRST: the conninfo below is allocated with `self.alloc()`, and `closeAll` frees it the same way, so a cfg stored after the dupe would free with.
             self.cfg = cfg;
-            self.conninfo = self.alloc().dupeZ(u8, conninfo) catch {
+            self.conninfo = self.alloc().dupeSentinel(u8, conninfo, 0) catch {
                 // Without the conninfo the pool cannot open anything, so leave it disabled: every statement falls back to the primary connection, which is correct.
                 std.log.warn("postgres: could not copy the conninfo; connection pool disabled", .{});
                 return;
