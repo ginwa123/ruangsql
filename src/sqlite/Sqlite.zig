@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const otel = @import("../otel.zig");
 
 // Destructor parameter declared as `isize` because the Zig comptime alignment check rejects `-1` (SQLITE_TRANSIENT) through the cImport.
 const sqlite3_bind_text_isize_Fn = fn (
@@ -784,9 +785,15 @@ pub const SqliteBackend = struct {
     }
 
     pub fn exec(self: *SqliteBackend, allocator: std.mem.Allocator, sql: []const u8, argv: []const []const u8) Error!void {
+        var span = otel.startSpan("ruangsql.exec", .client);
+        defer span.end();
+        span.setAttribute("db.system", "sqlite");
         try self.mutex.lock(self.io);
         defer self.mutex.unlock(self.io);
-        return executeStatement(self, allocator, sql, argv);
+        return executeStatement(self, allocator, sql, argv) catch |err| {
+            span.recordError(@errorName(err));
+            return err;
+        };
     }
 
     /// Inner implementation: prepare + bind + step ONCE for a single-row SELECT. Caller MUST hold the backend mutex (also used by `Transaction.queryRow`, which already holds it).
@@ -819,6 +826,9 @@ pub const SqliteBackend = struct {
     }
 
     pub fn queryRow(self: *SqliteBackend, allocator: std.mem.Allocator, sql: []const u8, argv: []const []const u8) Error!Row {
+        var span = otel.startSpan("ruangsql.queryRow", .client);
+        defer span.end();
+        span.setAttribute("db.system", "sqlite");
         // A `queryRow` completes inside the lock, so it can borrow a pooled reader for the duration of the call and hand it straight back: no `Rows` outlives.
         if (needsWriteConnection(sql) or !self.poolReady()) {
             try self.mutex.lock(self.io);
@@ -1083,6 +1093,9 @@ pub const SqliteBackend = struct {
     }
 
     pub fn query(self: *SqliteBackend, allocator: std.mem.Allocator, sql: []const u8, argv: []const []const u8) Error!Rows {
+        var span = otel.startSpan("ruangsql.query", .client);
+        defer span.end();
+        span.setAttribute("db.system", "sqlite");
         // The lock is released here, not in `Rows.deinit`.
         if (needsWriteConnection(sql) or !self.poolReady()) {
             try self.mutex.lock(self.io);

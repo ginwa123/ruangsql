@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const otel = @import("../otel.zig");
 
 pub const Error = error{
     OpenFailed,
@@ -580,6 +581,9 @@ pub const PostgresBackend = struct {
     }
 
     pub fn exec(self: *PostgresBackend, allocator: std.mem.Allocator, sql: []const u8, argv: []const []const u8) Error!void {
+        var span = otel.startSpan("ruangsql.exec", .client);
+        defer span.end();
+        span.setAttribute("db.system", "postgresql");
         // No statement outlives this call: a pooled slot is handed back before it returns.
         const slot = self.claimConn();
         if (slot == self) {
@@ -592,6 +596,7 @@ pub const PostgresBackend = struct {
         defer slot.mutex.unlock(slot.io);
         executeStatement(slot, allocator, sql, argv) catch |err| {
             self.adoptLastError(slot);
+            span.recordError(@errorName(err));
             return err;
         };
         // `changes()` reads THIS backend, and the statement just ran on `slot`.
@@ -844,6 +849,9 @@ pub const PostgresBackend = struct {
     }
 
     pub fn query(self: *PostgresBackend, allocator: std.mem.Allocator, sql: []const u8, argv: []const []const u8) Error!Rows {
+        var span = otel.startSpan("ruangsql.query", .client);
+        defer span.end();
+        span.setAttribute("db.system", "postgresql");
         // `PQexecParams` buffers the WHOLE result set into the `PGresult`, so the connection goes back to the pool before the caller iterates: unlike SQLite, a.
         const slot = self.claimConn();
         if (slot == self) {
@@ -856,6 +864,7 @@ pub const PostgresBackend = struct {
         defer slot.mutex.unlock(slot.io);
         const rows = executeQuery(slot, allocator, sql, argv) catch |err| {
             self.adoptLastError(slot);
+            span.recordError(@errorName(err));
             return err;
         };
         return rows;
