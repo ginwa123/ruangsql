@@ -22,7 +22,7 @@ const Pool = struct {
         const dir_len = try tmp.dir.realPath(testing.io, &dir_buf);
         const joined = try std.fs.path.join(alloc, &.{ dir_buf[0..dir_len], "pool.db" });
         defer alloc.free(joined);
-        const path = try alloc.dupeZ(u8, joined);
+        const path = try alloc.dupeSentinel(u8, joined, 0);
         defer alloc.free(path);
 
         var threaded = std.Io.Threaded.init(alloc, .{});
@@ -574,7 +574,7 @@ test "the pool allocates through the configured allocator" {
     const dir_len = try tmp.dir.realPath(testing.io, &dir_buf);
     const joined = try std.fs.path.join(alloc, &.{ dir_buf[0..dir_len], "spy.db" });
     defer alloc.free(joined);
-    const path = try alloc.dupeZ(u8, joined);
+    const path = try alloc.dupeSentinel(u8, joined, 0);
     defer alloc.free(path);
 
     var threaded = std.Io.Threaded.init(alloc, .{});

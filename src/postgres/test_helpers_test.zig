@@ -97,7 +97,7 @@ test "dropTempDb actually drops the database (verified by name lookup)" {
     if (!env.is_available) return;
 
     var ctx = try helpers.createTempDb(alloc, env.conninfo);
-    const db_name = try alloc.dupeZ(u8, ctx.db_name);
+    const db_name = try alloc.dupeSentinel(u8, ctx.db_name, 0);
     defer alloc.free(db_name);
 
     helpers.dropTempDb(alloc, &ctx);

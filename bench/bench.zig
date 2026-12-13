@@ -248,7 +248,7 @@ pub fn main() !void {
     const io = threaded.io();
 
     // A file-backed DB: WAL, mmap and the reader pool behave as in production, unlike `:memory:` which skips pooling.
-    const db_path = try alloc.dupeZ(u8, "/tmp/ruangsql-bench/bench.db");
+    const db_path = try alloc.dupeSentinel(u8, "/tmp/ruangsql-bench/bench.db", 0);
     std.Io.Dir.cwd().deleteFile(io, db_path) catch {};
     std.Io.Dir.cwd().createDirPath(io, "/tmp/ruangsql-bench") catch {};
 

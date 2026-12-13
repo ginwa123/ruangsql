@@ -123,7 +123,7 @@ pub fn readerCapForSoftLimit(soft: usize) usize {
 }
 
 pub const SqliteBackend = struct {
-    const c = @cImport(@cInclude("sqlite3.h"));
+    const c = @import("sqlite3");
 
     // `SQLITE_TRANSIENT` sentinel, passed as -1 via the `sqlite3_bind_text_isize` wrapper above (which takes `isize` instead of the cImport `sqlite3_destructor_type`). See the wrapper comment for why.
     const SQLITE_DESTRUCTOR_TRANSIENT: isize = -1;
@@ -261,7 +261,7 @@ pub const SqliteBackend = struct {
         fn enable(self: *ReaderPool, io: std.Io, db_path: [:0]const u8, cfg: Config) void {
             // cfg FIRST: the path below is allocated with `self.alloc()`, and `closeAll` frees it the same way.
             self.cfg = cfg;
-            self.db_path = self.alloc().dupeZ(u8, db_path) catch {
+            self.db_path = self.alloc().dupeSentinel(u8, db_path, 0) catch {
                 // Without the path the pool cannot open anything, so leave it disabled: every read falls back to the primary connection, which is correct, just serialized.
                 std.log.warn("sqlite: could not copy the database path; reader pool disabled", .{});
                 return;
