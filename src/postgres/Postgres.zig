@@ -110,6 +110,7 @@ pub const PostgresBackend = struct {
             ) ?*PGresult;
             pub extern fn PQresultStatus(res: ?*PGresult) c_int;
             pub extern fn PQresultErrorMessage(res: ?*PGresult) [*:0]const u8;
+            pub extern fn PQresultErrorField(res: ?*PGresult, fieldcode: c_int) ?[*:0]const u8;
             pub extern fn PQclear(res: ?*PGresult) void;
             pub extern fn PQntuples(res: ?*PGresult) c_int;
             pub extern fn PQnfields(res: ?*PGresult) c_int;
@@ -179,11 +180,21 @@ pub const PostgresBackend = struct {
     /// Record the server's diagnosis of a failed statement (`PQresultErrorMessage`), falling back to the connection's own message when libpq produced no.
     fn rememberResultError(self: *PostgresBackend, result: ?*c.PGresult) void {
         if (result) |r| {
-            self.rememberError(std.mem.span(c.PQresultErrorMessage(r)));
+            const msg = std.mem.span(c.PQresultErrorMessage(r));
+            if (c.PQresultErrorField(r, pg_diag_sqlstate)) |state| {
+                var buf: [512]u8 = undefined;
+                const with_state = std.fmt.bufPrint(&buf, "{s} (SQLSTATE {s})", .{ std.mem.trimEnd(u8, msg, "\n"), std.mem.span(state) }) catch msg;
+                self.rememberError(with_state);
+                return;
+            }
+            self.rememberError(msg);
             return;
         }
         self.rememberConnError(self.conn);
     }
+
+    /// libpq's field code for the five-character SQLSTATE (`PG_DIAG_SQLSTATE`).
+    const pg_diag_sqlstate: c_int = 'C';
 
     /// Copy `other`'s recorded failure onto this handle: a pooled connection ran the statement, but the caller only holds the backend it called `exec` /.
     fn adoptLastError(self: *PostgresBackend, other: *PostgresBackend) void {
@@ -340,7 +351,7 @@ pub const PostgresBackend = struct {
     }
 
     /// Translate SQLite-style `?` to PostgreSQL `$N` (1-indexed), numbering only placeholders seen in code mode — `?` inside literals, identifiers, comments.
-    fn translatePlaceholders(allocator: std.mem.Allocator, sql: []const u8) ![]u8 {
+    fn translatePlaceholders(allocator: std.mem.Allocator, sql: []const u8, placeholder_count: *usize) ![]u8 {
         var out: std.ArrayListUnmanaged(u8) = .empty;
         errdefer out.deinit(allocator);
 
@@ -483,6 +494,7 @@ pub const PostgresBackend = struct {
             i += 1;
         }
 
+        placeholder_count.* = placeholder_idx - 1;
         return out.toOwnedSlice(allocator);
     }
 
@@ -511,6 +523,15 @@ pub const PostgresBackend = struct {
         return .{ .bufs = bufs, .values = values };
     }
 
+    /// Reject a ?-count/argument-count mismatch before libpq does, naming both numbers.
+    fn checkPlaceholderCount(self: *PostgresBackend, placeholders: usize, args: usize) Error!void {
+        if (placeholders == 0 or placeholders == args) return;
+        var buf: [128]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "SQL has {d} placeholder(s) but {d} argument(s) were bound", .{ placeholders, args }) catch "placeholder/argument count mismatch";
+        self.rememberError(msg);
+        return Error.BindFailed;
+    }
+
     /// Inner impl: translate, bind, run, then update `last_changes`.
     fn executeStatement(
         self: *PostgresBackend,
@@ -527,8 +548,10 @@ pub const PostgresBackend = struct {
         }
 
         // Translate ? → $N
-        const translated = try translatePlaceholders(allocator, sql);
+        var placeholders: usize = 0;
+        const translated = try translatePlaceholders(allocator, sql, &placeholders);
         defer allocator.free(translated);
+        try self.checkPlaceholderCount(placeholders, argv.len);
 
         // Allocate NUL-terminated SQL copy (PG requires [*:0]const u8).
         const sql_z = try allocator.allocSentinel(u8, translated.len, 0);
@@ -614,8 +637,10 @@ pub const PostgresBackend = struct {
 
         if (sql.len == 0) return Error.RowNotFound;
 
-        const translated = try translatePlaceholders(allocator, sql);
+        var placeholders: usize = 0;
+        const translated = try translatePlaceholders(allocator, sql, &placeholders);
         defer allocator.free(translated);
+        try self.checkPlaceholderCount(placeholders, argv.len);
 
         const sql_z = try allocator.allocSentinel(u8, translated.len, 0);
         defer allocator.free(sql_z);
@@ -808,8 +833,10 @@ pub const PostgresBackend = struct {
             };
         }
 
-        const translated = try translatePlaceholders(allocator, sql);
+        var placeholders: usize = 0;
+        const translated = try translatePlaceholders(allocator, sql, &placeholders);
         defer allocator.free(translated);
+        try self.checkPlaceholderCount(placeholders, argv.len);
 
         const sql_z = try allocator.allocSentinel(u8, translated.len, 0);
         defer allocator.free(sql_z);
@@ -1445,3 +1472,12 @@ pub const PostgresBackend = struct {
         }
     };
 };
+
+test "translatePlaceholders counts ? outside literals, identifiers and comments" {
+    const allocator = std.testing.allocator;
+    var count: usize = 0;
+    const out = try PostgresBackend.translatePlaceholders(allocator, "SELECT * FROM t WHERE a = ? AND b = '?' AND c = \"?\" -- ?\n AND d = $tag$?$tag$ AND e = ?", &count);
+    defer allocator.free(out);
+    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectEqualStrings("SELECT * FROM t WHERE a = $1 AND b = '?' AND c = \"?\" -- ?\n AND d = $tag$?$tag$ AND e = $2", out);
+}
