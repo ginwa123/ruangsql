@@ -86,6 +86,38 @@ of failing:
 if (!database.tempDbAvailable()) return; // always true on sqlite
 ```
 
+## Mock database
+
+For testing a data layer without a real database: `databases.mock.MockDb` has the same
+`exec` / `query` / `queryRow` shape (and the same `Error` set) as a real backend, records
+every call with its SQL and bound arguments, and answers from canned expectations.
+
+```zig
+const mock = @import("databases").mock;
+
+var db = mock.MockDb.init(testing.allocator);
+defer db.deinit();
+
+try db.expectArgs("SELECT name FROM people WHERE id = ?", &.{"1"}, .{ .row = &.{"ada"} });
+
+const name = try fetchName(&db, "1"); // your code, written against `anytype` or database.Db
+try testing.expectEqualStrings("ada", name);
+
+try db.verify(); // every expectation consumed, nothing ran unmatched
+```
+
+- `expect(sql, reply)` answers any call with that exact SQL; `expectArgs` also matches
+  the bound arguments, and `expectTimes` gives an expectation a use budget.
+- `reply` is one of `.ok`, `.rows` (a table of text cells), `.row`, `.no_row`,
+  `.step_err` (the error surfaces from `Rows.next()`) or `.err` (the call itself fails).
+- Unmatched SQL answers `Error.QueryFailed` and is counted by `unmatchedCount()`;
+  set `db.strict = false` to get an empty result instead.
+- `db.calls` lists every call in order (`op`, `sql`, `args`); `lastCall()` and
+  `hasCall(sql)` are the quick checks.
+- `begin()` / `savepoint()` return a `MockDb.Transaction` with the real
+  `commit` / `rollback` / `commitOrRollback` contract.
+- `reset()` drops recorded calls and expectations between test cases.
+
 ## PostgreSQL backend
 
 Compiled only with `-Ddb_used=sqlite,postgres`. Same API and `Error` set as the SQLite

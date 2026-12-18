@@ -18,6 +18,9 @@ pub const database = @import("database.zig");
 
 pub const otel = @import("otel.zig");
 
+// In-memory test double with the same exec/query/queryRow shape as a real backend — for testing a data layer without a database.
+pub const mock = @import("mock.zig");
+
 test {
     @import("std").testing.refAllDecls(@This());
 }
