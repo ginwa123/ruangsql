@@ -11,6 +11,8 @@ test {
     _ = @import("sqlite/sqlite_pool_test.zig");
     // `database.createTempDb` — the universal one-call temp database, whichever backend `-Ddb_used` picked.
     _ = @import("temp_db_test.zig");
+    // The in-memory mock database: call recording, canned rows and expectation verification for consumer tests.
+    _ = @import("mock_test.zig");
     // Postgres tests only when the app listed postgres in `-Ddb_used` — they need a live PG server; sqlite-only builds (the default) skip them so `zig.
     if (build_options.enable_postgres) {
         _ = @import("postgres/postgres_test.zig");
